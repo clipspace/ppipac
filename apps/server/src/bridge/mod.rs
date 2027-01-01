@@ -91,6 +91,16 @@ pub struct SendMessageRequest {
     pub remote_id: String,
     pub text: Option<String>,
     pub reply_to_remote_id: Option<String>,
+    /// Group JID for a native cross-chat private reply quote. Absent for
+    /// ordinary same-chat replies and non-quote sends.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to_chat_remote_id: Option<String>,
+    /// Sender JID (PN or LID) of the quoted group message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to_participant: Option<String>,
+    /// Sanitized quote fallback used when the bridge cache misses the source message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to_snapshot: Option<BridgeReplySnapshot>,
     pub view_once: bool,
     pub media: Option<BridgeMedia>,
     /// Native poll to create instead of a plain text message.
@@ -108,6 +118,56 @@ pub struct SendMessageRequest {
     /// be merged into the original row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
+}
+
+/// Sanitized quoted-message fallback for native cross-chat private replies.
+/// View-once/deleted source content is redacted before it reaches the bridge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeReplySnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_remote_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_mime_type: Option<String>,
+    #[serde(default)]
+    pub view_once: bool,
+    #[serde(default)]
+    pub deleted: bool,
+    #[serde(default)]
+    pub from_me: bool,
+}
+
+impl BridgeReplySnapshot {
+    #[must_use]
+    pub fn from_quoted(snapshot: &crate::models::QuotedMessageSnapshot, from_me: bool) -> Self {
+        let sender_name = snapshot
+            .sender_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| value.chars().take(128).collect());
+        Self {
+            remote_id: snapshot.remote_id.clone(),
+            sender_remote_id: snapshot.sender_remote_id.clone(),
+            sender_name,
+            text: snapshot.text_snippet.clone(),
+            kind: snapshot.kind.map(|kind| kind.as_str().to_owned()),
+            media_kind: snapshot.media_kind.map(|kind| kind.as_str().to_owned()),
+            media_mime_type: snapshot.media_mime_type.clone(),
+            view_once: snapshot.view_once.unwrap_or(false),
+            deleted: snapshot.deleted.unwrap_or(false),
+            from_me,
+        }
+    }
 }
 
 fn is_false(value: &bool) -> bool {
@@ -531,6 +591,15 @@ pub struct AccountSendRequest {
     pub view_once: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
+    /// Group JID for a native cross-chat private reply quote.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to_chat_remote_id: Option<String>,
+    /// Sender JID (PN or LID) of the quoted group message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to_participant: Option<String>,
+    /// Sanitized quote fallback used when the bridge cache misses the source message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to_snapshot: Option<BridgeReplySnapshot>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
     /// JIDs the text mentions. Ignored by bridges without mention support.
@@ -2207,6 +2276,9 @@ mod tests {
             remote_id: "chat".to_owned(),
             text: Some("hi".to_owned()),
             reply_to_remote_id: None,
+            reply_to_chat_remote_id: None,
+            reply_to_participant: None,
+            reply_to_snapshot: None,
             view_once: false,
             media: None,
             poll: None,
@@ -2232,6 +2304,9 @@ mod tests {
             poll: None,
             view_once: false,
             reply_to: None,
+            reply_to_chat_remote_id: None,
+            reply_to_participant: None,
+            reply_to_snapshot: None,
             thread_id: None,
             mentions: Vec::new(),
             mention_all: false,

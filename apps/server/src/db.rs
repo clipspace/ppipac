@@ -46,6 +46,7 @@ pub struct NewScheduled {
     pub text: Option<String>,
     pub media_ids: Vec<Uuid>,
     pub reply_to: Option<Uuid>,
+    pub private_reply_message_id: Option<Uuid>,
     pub thread_id: Option<String>,
     pub send_at: chrono::DateTime<chrono::Utc>,
     pub idempotency_key: Option<String>,
@@ -61,6 +62,7 @@ pub struct ScheduledClaim {
     pub text_is_enc: i64,
     pub media_ids: Vec<Uuid>,
     pub reply_to: Option<Uuid>,
+    pub private_reply_message_id: Option<Uuid>,
     pub thread_id: Option<String>,
     pub send_at: i64,
     pub attempts: i64,
@@ -168,6 +170,8 @@ impl Database {
         )
         .await?;
         self.ensure_bridge_event_scope().await?;
+        self.ensure_drive_column("scheduled_messages", "private_reply_message_id", "TEXT")
+            .await?;
         self.ensure_owner().await?;
         self.initialize_instance(public_url, max_users).await?;
         Ok(())
@@ -1532,10 +1536,10 @@ impl Database {
         let now = now_ms();
         let result = sqlx::query(
             "INSERT INTO scheduled_messages \
-             (id, user_id, chat_id, text_enc, text_is_enc, media_ids_json, reply_to, thread_id, \
-              send_at, status, attempts, claimed_at, idempotency_key, message_id, last_error, \
-              created_at, sent_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, NULL, ?, NULL, NULL, ?, NULL)",
+             (id, user_id, chat_id, text_enc, text_is_enc, media_ids_json, reply_to, \
+              private_reply_message_id, thread_id, send_at, status, attempts, claimed_at, \
+              idempotency_key, message_id, last_error, created_at, sent_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, NULL, ?, NULL, NULL, ?, NULL)",
         )
         .bind(new.id.to_string())
         .bind(user.id.to_string())
@@ -1544,6 +1548,7 @@ impl Database {
         .bind(text_is_enc)
         .bind(media_ids_json)
         .bind(new.reply_to.map(|id| id.to_string()))
+        .bind(new.private_reply_message_id.map(|id| id.to_string()))
         .bind(new.thread_id.as_deref())
         .bind(to_ms(new.send_at))
         .bind(new.idempotency_key.as_deref())
@@ -1578,9 +1583,9 @@ impl Database {
         idempotency_key: &str,
     ) -> Result<Option<ScheduledMessage>, AppError> {
         let row = sqlx::query(
-            "SELECT id, chat_id, text_enc, text_is_enc, media_ids_json, reply_to, thread_id, \
-                    send_at, status, attempts, idempotency_key, message_id, last_error, \
-                    created_at, sent_at \
+            "SELECT id, chat_id, text_enc, text_is_enc, media_ids_json, reply_to, \
+                    private_reply_message_id, thread_id, send_at, status, attempts, \
+                    idempotency_key, message_id, last_error, created_at, sent_at \
              FROM scheduled_messages WHERE user_id = ? AND idempotency_key = ?",
         )
         .bind(user.id.to_string())
@@ -1599,8 +1604,8 @@ impl Database {
         status: Option<ScheduledStatus>,
     ) -> Result<Vec<ScheduledMessage>, AppError> {
         let mut sql = "SELECT id, chat_id, text_enc, text_is_enc, media_ids_json, reply_to, \
-                       thread_id, send_at, status, attempts, idempotency_key, message_id, \
-                       last_error, created_at, sent_at \
+                       private_reply_message_id, thread_id, send_at, status, attempts, \
+                       idempotency_key, message_id, last_error, created_at, sent_at \
                        FROM scheduled_messages WHERE user_id = ?"
             .to_owned();
         if status.is_some() {
@@ -1628,9 +1633,9 @@ impl Database {
             return Ok(None);
         }
         let row = sqlx::query(
-            "SELECT id, chat_id, text_enc, text_is_enc, media_ids_json, reply_to, thread_id, \
-                    send_at, status, attempts, idempotency_key, message_id, last_error, \
-                    created_at, sent_at \
+            "SELECT id, chat_id, text_enc, text_is_enc, media_ids_json, reply_to, \
+                    private_reply_message_id, thread_id, send_at, status, attempts, \
+                    idempotency_key, message_id, last_error, created_at, sent_at \
              FROM scheduled_messages WHERE user_id = ? AND id = ?",
         )
         .bind(user_id.to_string())
@@ -1659,7 +1664,7 @@ impl Database {
                ORDER BY send_at ASC LIMIT ? \
              ) \
              RETURNING id, user_id, chat_id, text_enc, text_is_enc, media_ids_json, reply_to, \
-                       thread_id, send_at, attempts",
+                       private_reply_message_id, thread_id, send_at, attempts",
         )
         .bind(now)
         .bind(now)
@@ -2692,6 +2697,11 @@ fn scheduled_from_row(
         .as_deref()
         .map(|value| parse_uuid_column(value, "scheduled reply id"))
         .transpose()?;
+    let private_reply_message_id: Option<String> = row.try_get("private_reply_message_id")?;
+    let private_reply_message_id = private_reply_message_id
+        .as_deref()
+        .map(|value| parse_uuid_column(value, "scheduled private reply id"))
+        .transpose()?;
     let send_at: i64 = row.try_get("send_at")?;
     let status: String = row.try_get("status")?;
     let status = ScheduledStatus::parse(&status)
@@ -2710,6 +2720,7 @@ fn scheduled_from_row(
         text,
         media_ids,
         reply_to,
+        private_reply_message_id,
         thread_id: row.try_get("thread_id")?,
         send_at: from_ms(send_at),
         status,
@@ -2731,6 +2742,7 @@ fn scheduled_claim_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<ScheduledCl
         AppError::internal(format_args!("invalid scheduled media ids: {error}"))
     })?;
     let reply_to: Option<String> = row.try_get("reply_to")?;
+    let private_reply_message_id: Option<String> = row.try_get("private_reply_message_id")?;
     Ok(ScheduledClaim {
         id: parse_uuid_column(&id, "scheduled id")?,
         user_id: parse_uuid_column(&user_id, "scheduled user id")?,
@@ -2741,6 +2753,10 @@ fn scheduled_claim_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<ScheduledCl
         reply_to: reply_to
             .as_deref()
             .map(|value| parse_uuid_column(value, "scheduled reply id"))
+            .transpose()?,
+        private_reply_message_id: private_reply_message_id
+            .as_deref()
+            .map(|value| parse_uuid_column(value, "scheduled private reply id"))
             .transpose()?,
         thread_id: row.try_get("thread_id")?,
         send_at: row.try_get("send_at")?,
@@ -3114,6 +3130,7 @@ const SERVER_SCHEMA: &[&str] = &[
         text_is_enc INTEGER NOT NULL DEFAULT 0,
         media_ids_json TEXT NOT NULL DEFAULT '[]',
         reply_to TEXT,
+        private_reply_message_id TEXT,
         thread_id TEXT,
         send_at INTEGER NOT NULL,
         status TEXT NOT NULL,
@@ -3335,6 +3352,7 @@ mod tests {
                 text: Some("later".to_owned()),
                 media_ids: Vec::new(),
                 reply_to: None,
+                private_reply_message_id: None,
                 thread_id: None,
                 send_at: chrono::Utc::now(),
                 idempotency_key: None,

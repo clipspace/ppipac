@@ -42,8 +42,8 @@ use crate::auth::{self, ValidSession};
 use crate::bridge::{
     propagate_chat_mute, AccountLoginCaptcha, AccountLoginQrStartRequest, AccountLoginStartRequest,
     AccountLoginVerifyRequest, AccountSendRequest, AccountStartRequest, BridgeDirectChatRequest,
-    BridgeDirectoryContact, BridgeGroupMetadata, BridgeMedia, BridgeStatus, MuteResult,
-    SendMessageRequest,
+    BridgeDirectoryContact, BridgeGroupMetadata, BridgeMedia, BridgeReplySnapshot, BridgeStatus,
+    MuteResult, SendMessageRequest,
 };
 use crate::contact_names::{
     is_non_person_jid, valid_contact_name, valid_sender_label, valid_sender_phone_label,
@@ -59,12 +59,12 @@ use crate::mentions::{
 #[cfg(test)]
 use crate::models::NewContact;
 use crate::models::{
-    now, now_ms, AccountStatus, BridgeAccount, Capabilities, Chat, ChatKind, ChatMediaFilter,
-    ChatMediaPage, ChatParticipant, ChatWithLastMessage, Contact, DeliveryStatus, Direction,
-    InstanceSettings, Media, MediaKind, MediaRef, Message, MessageKind, MessageRead, NewChat,
-    NewContactSync, NewMedia, NewMessage, NewPoll, NotificationLevel, PinnedMessageSummary, Poll,
-    PollOption, PollTotal, PollVoter, QuotedMessageSnapshot, Reminder, ScheduledMessage,
-    ScheduledStatus, SearchChatHit, Source, StorageMode, User, UserRole, Vault,
+    now, now_ms, reply_text_snippet, AccountStatus, BridgeAccount, Capabilities, Chat, ChatKind,
+    ChatMediaFilter, ChatMediaPage, ChatParticipant, ChatWithLastMessage, Contact, DeliveryStatus,
+    Direction, InstanceSettings, Media, MediaKind, MediaRef, Message, MessageKind, MessageRead,
+    NewChat, NewContactSync, NewMedia, NewMessage, NewPoll, NotificationLevel,
+    PinnedMessageSummary, Poll, PollOption, PollTotal, PollVoter, QuotedMessageSnapshot, Reminder,
+    ScheduledMessage, ScheduledStatus, SearchChatHit, Source, StorageMode, User, UserRole, Vault,
     WhatsAppConnectionState, WhatsAppStatus, QUOTED_SNAPSHOT_METADATA_KEY,
     REPLY_TO_REMOTE_ID_METADATA_KEY,
 };
@@ -4904,6 +4904,417 @@ async fn open_direct_chat_from_message(
     ))
 }
 
+/// Resolved native private reply: the source group message snapshot, the
+/// stored metadata to persist on the outgoing DM row, and the bridge fields
+/// that turn it into a real cross-chat WhatsApp quote.
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedPrivateReply {
+    pub source_message_id: Uuid,
+    pub snapshot: QuotedMessageSnapshot,
+    pub source_chat_remote_id: String,
+    pub source_message_remote_id: String,
+    pub source_participant: String,
+    pub bridge_snapshot: BridgeReplySnapshot,
+}
+
+impl ResolvedPrivateReply {
+    /// Merge the private-reply quote snapshot into an existing metadata object
+    /// (preserving linked-caption metadata) and return the new value.
+    pub(crate) fn apply_to_metadata(&self, metadata: &mut Option<Value>) {
+        let object = metadata.get_or_insert_with(|| json!({}));
+        if let Some(map) = object.as_object_mut() {
+            if let Ok(value) = serde_json::to_value(&self.snapshot) {
+                map.insert(QUOTED_SNAPSHOT_METADATA_KEY.to_owned(), value);
+            }
+        }
+    }
+
+    pub(crate) fn reply_to_chat_remote_id(&self) -> Option<String> {
+        Some(self.source_chat_remote_id.clone())
+    }
+
+    pub(crate) fn reply_to_participant(&self) -> Option<String> {
+        Some(self.source_participant.clone())
+    }
+
+    pub(crate) fn reply_to_snapshot(&self) -> Option<BridgeReplySnapshot> {
+        Some(self.bridge_snapshot.clone())
+    }
+}
+
+fn private_reply_unsupported(source: Source, message: &str) -> AppError {
+    AppError::conflict_code("private_reply_unsupported", message).with_details(json!({
+        "source": source.as_str(),
+        "fallback": "text_prefix",
+    }))
+}
+
+async fn add_whatsapp_identity(
+    storage: &UserStorage,
+    account_id: Option<Uuid>,
+    raw: &str,
+    ids: &mut Vec<String>,
+) -> Result<(), AppError> {
+    let normalized =
+        normalize_whatsapp_person_jid(raw).or_else(|| normalize_whatsapp_account_jid(raw));
+    let Some(normalized) = normalized else {
+        return Ok(());
+    };
+    let (_, group) = whatsapp_identity_group(storage, &normalized, account_id).await?;
+    if !group.iter().any(|id| id == &normalized) && !ids.iter().any(|id| id == &normalized) {
+        ids.push(normalized);
+    }
+    for id in group {
+        if !ids.iter().any(|existing| existing == &id) {
+            ids.push(id);
+        }
+    }
+    Ok(())
+}
+
+async fn add_whatsapp_phone_identity(
+    storage: &UserStorage,
+    account_id: Option<Uuid>,
+    phone: &str,
+    ids: &mut Vec<String>,
+) -> Result<(), AppError> {
+    let digits = network_digits(phone);
+    if digits.is_empty() {
+        return Ok(());
+    }
+    let jid = format!("{digits}@s.whatsapp.net");
+    add_whatsapp_identity(storage, account_id, &jid, ids).await
+}
+
+/// Collect every spelling this vault knows for one WhatsApp person: the id
+/// itself, canonical PN, learned LID aliases and matching group/DM participant
+/// rows (including their phone numbers).
+async fn whatsapp_reply_identity_set(
+    storage: &UserStorage,
+    account_id: Option<Uuid>,
+    chat_id: Uuid,
+    raw_id: &str,
+    phone_hint: Option<&str>,
+) -> Result<Vec<String>, AppError> {
+    let mut ids = Vec::new();
+    add_whatsapp_identity(storage, account_id, raw_id, &mut ids).await?;
+    if let Some(phone) = phone_hint {
+        add_whatsapp_phone_identity(storage, account_id, phone, &mut ids).await?;
+    }
+    let participants = storage.list_chat_participants(chat_id).await?;
+    for _ in 0..2 {
+        let mut changed = false;
+        for participant in &participants {
+            let mut participant_ids = Vec::new();
+            add_whatsapp_identity(storage, account_id, &participant.id, &mut participant_ids)
+                .await?;
+            if let Some(phone) = participant.phone_number.as_deref() {
+                add_whatsapp_phone_identity(storage, account_id, phone, &mut participant_ids)
+                    .await?;
+            }
+            if !participant_ids.iter().any(|id| ids.contains(id)) {
+                continue;
+            }
+            for id in participant_ids {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    Ok(ids)
+}
+
+/// Validate a private reply from a group message into a 1:1 chat and build the
+/// stored quote snapshot plus bridge payload fields.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn resolve_private_reply(
+    state: &AppState,
+    user: &User,
+    storage: &UserStorage,
+    target_chat: &Chat,
+    source: Source,
+    capabilities: Capabilities,
+    account: Option<&BridgeAccount>,
+    private_reply_message_id: Uuid,
+) -> Result<ResolvedPrivateReply, AppError> {
+    if target_chat.kind != ChatKind::Direct {
+        return Err(AppError::bad_request_code(
+            "private_reply_not_direct",
+            "private replies can only be sent in a direct chat",
+        ));
+    }
+    if source != Source::Whatsapp || !capabilities.private_reply {
+        return Err(private_reply_unsupported(
+            source,
+            "this source cannot send native private replies; send plain text instead",
+        ));
+    }
+    let Some(source_message) = storage.get_message(private_reply_message_id).await? else {
+        return Err(AppError::bad_request_code(
+            "invalid_private_reply",
+            "private reply source message was not found",
+        ));
+    };
+    if source_message.deleted
+        || source_message.deleted_at.is_some()
+        || storage.message_is_hidden(source_message.id).await?
+    {
+        return Err(AppError::bad_request_code(
+            "invalid_private_reply",
+            "cannot private-reply to a deleted or hidden message",
+        ));
+    }
+    let Some(source_chat) = storage.get_chat(source_message.chat_id).await? else {
+        return Err(AppError::bad_request_code(
+            "invalid_private_reply",
+            "private reply source chat was not found",
+        ));
+    };
+    if source_chat.kind != ChatKind::Group || source_chat.id == target_chat.id {
+        return Err(AppError::bad_request_code(
+            "private_reply_not_group",
+            "private reply source must be a message in a different group chat",
+        ));
+    }
+    if source_chat.left_at.is_some() {
+        return Err(AppError::bad_request_code(
+            "invalid_private_reply",
+            "this group is no longer available",
+        ));
+    }
+    let (group_source, group_account, group_capabilities) =
+        chat_capabilities(state, user.id, &source_chat).await?;
+    if group_source != Source::Whatsapp || !group_capabilities.private_reply {
+        return Err(private_reply_unsupported(
+            group_source,
+            "this source cannot send native private replies; send plain text instead",
+        ));
+    }
+    if group_source != source || source_chat.source != source {
+        return Err(private_reply_unsupported(
+            group_source,
+            "private reply source and target chats belong to different networks",
+        ));
+    }
+    let target_account_id = target_chat.account_id.or(account.map(|account| account.id));
+    let group_account_id = source_chat
+        .account_id
+        .or(group_account.as_ref().map(|account| account.id));
+    if let (Some(target_account), Some(group_account)) = (target_account_id, group_account_id) {
+        if target_account != group_account {
+            return Err(AppError::bad_request_code(
+                "invalid_private_reply",
+                "private reply source and target chats belong to different accounts",
+            ));
+        }
+    }
+    let account_id = target_account_id.or(group_account_id);
+    let effective_account = account.or(group_account.as_ref());
+
+    let source_remote_id = storage
+        .get_remote_id(source_message.id)
+        .await?
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 256)
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            AppError::bad_request_code(
+                "invalid_private_reply",
+                "private reply source message has no network id",
+            )
+        })?;
+    let source_chat_remote_id = source_chat
+        .remote_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 256)
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            AppError::bad_request_code(
+                "invalid_private_reply",
+                "private reply source group has no network id",
+            )
+        })?;
+    let target_remote_id = target_chat
+        .remote_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            AppError::bad_request_code(
+                "invalid_private_reply",
+                "this direct chat has no network peer to reply to",
+            )
+        })?;
+    if source_message.direction != Direction::Incoming || source_message.sender_id.trim().is_empty()
+    {
+        return Err(AppError::bad_request_code(
+            "private_reply_self",
+            "private replies only work on a message from another member",
+        ));
+    }
+    if source_message.sender_id.trim() == user.id.to_string() {
+        return Err(AppError::bad_request_code(
+            "private_reply_self",
+            "you cannot private-reply to your own message",
+        ));
+    }
+    let raw_sender = source_message.sender_id.trim();
+    let sender_jid = normalize_whatsapp_person_jid(raw_sender).ok_or_else(|| {
+        AppError::bad_request_code(
+            "invalid_private_reply",
+            "this message sender has no WhatsApp id that can be quoted",
+        )
+    })?;
+
+    let mut self_ids = Vec::new();
+    if let Some(account) = effective_account {
+        if let Some(self_jid) = account
+            .remote_account_id
+            .as_deref()
+            .and_then(normalize_whatsapp_account_jid)
+        {
+            add_whatsapp_identity(storage, account_id, &self_jid, &mut self_ids).await?;
+        }
+    }
+    if let Some(phone) = current_whatsapp_status(state, user.id)
+        .await?
+        .phone_number
+        .as_deref()
+    {
+        add_whatsapp_phone_identity(storage, account_id, phone, &mut self_ids).await?;
+    }
+
+    let sender_ids =
+        whatsapp_reply_identity_set(storage, account_id, source_chat.id, raw_sender, None).await?;
+    let (_, target_phone) = storage
+        .direct_participant_identity(target_chat.id, &target_remote_id, account_id)
+        .await?;
+    let target_ids = whatsapp_reply_identity_set(
+        storage,
+        account_id,
+        target_chat.id,
+        &target_remote_id,
+        target_phone.as_deref(),
+    )
+    .await?;
+    if sender_ids.iter().any(|id| self_ids.contains(id)) {
+        return Err(AppError::bad_request_code(
+            "private_reply_self",
+            "you cannot private-reply to your own message",
+        ));
+    }
+    if target_ids.iter().any(|id| self_ids.contains(id)) {
+        return Err(AppError::bad_request_code(
+            "private_reply_self",
+            "cannot send a private reply into your own chat",
+        ));
+    }
+    if !sender_ids
+        .iter()
+        .any(|id| target_ids.iter().any(|target| target == id))
+    {
+        return Err(AppError::forbidden_code(
+            "private_reply_peer_mismatch",
+            "this direct chat is not with the sender of the quoted group message",
+        ));
+    }
+
+    let mut sender_name = source_message
+        .sender_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| name.chars().take(200).collect::<String>());
+    if sender_name.is_none() {
+        sender_name = storage
+            .direct_participant_identity(source_chat.id, &sender_jid, account_id)
+            .await?
+            .0
+            .map(|name| name.trim().chars().take(200).collect::<String>())
+            .filter(|name| !name.is_empty());
+    }
+    if sender_name.is_none() {
+        let participants = storage.list_chat_participants(source_chat.id).await?;
+        for participant in participants {
+            let mut participant_ids = Vec::new();
+            add_whatsapp_identity(storage, account_id, &participant.id, &mut participant_ids)
+                .await?;
+            if participant_ids.iter().any(|id| sender_ids.contains(id)) {
+                sender_name = participant
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(|name| name.chars().take(200).collect::<String>());
+                if sender_name.is_some() {
+                    break;
+                }
+            }
+        }
+    }
+    let source_chat_title = {
+        let trimmed = source_chat.title.trim();
+        (!trimmed.is_empty()).then(|| trimmed.chars().take(200).collect::<String>())
+    };
+    let source_sender_id = sender_jid.clone();
+    let redacted = source_message.view_once;
+    let source_text_snapshot = if redacted {
+        None
+    } else {
+        source_message.text.as_deref().and_then(reply_text_snippet)
+    };
+    let (media_kind, media_mime_type) = if redacted {
+        (None, None)
+    } else {
+        source_message.media.as_ref().map_or((None, None), |media| {
+            (
+                Some(media.kind),
+                Some(media.mime_type.chars().take(128).collect::<String>()),
+            )
+        })
+    };
+    let snapshot = QuotedMessageSnapshot {
+        remote_id: Some(source_remote_id.clone()),
+        sender_remote_id: Some(source_sender_id.clone()),
+        sender_name: sender_name.clone(),
+        kind: Some(source_message.kind),
+        text_snippet: source_text_snapshot.clone(),
+        media_kind,
+        media_mime_type,
+        view_once: Some(redacted),
+        deleted: Some(false),
+        private_reply: Some(true),
+        source_chat_id: Some(source_chat.id),
+        source_chat_title,
+        source_sender_name: sender_name,
+        source_sender_id: Some(source_sender_id.clone()),
+        source_message_id: Some(source_message.id),
+        source_remote_id: Some(source_remote_id.clone()),
+        source_kind: Some(source_message.kind),
+        source_text_snapshot,
+        source_media_kind: media_kind,
+        source_view_once: Some(redacted),
+        source_deleted: Some(false),
+    };
+    let bridge_snapshot = BridgeReplySnapshot::from_quoted(&snapshot, false);
+    Ok(ResolvedPrivateReply {
+        source_message_id: source_message.id,
+        snapshot,
+        source_chat_remote_id,
+        source_message_remote_id: source_remote_id,
+        source_participant: source_sender_id,
+        bridge_snapshot,
+    })
+}
+
 /* ------------------------------------------------------------------------- */
 /* Unified directory search and direct chat start                            */
 /* ------------------------------------------------------------------------- */
@@ -6325,6 +6736,10 @@ struct SendMessageInput {
     media_ids: Vec<Uuid>,
     #[serde(default)]
     reply_to: Option<Uuid>,
+    /// Id of a group message in another group chat to quote natively while
+    /// sending a private reply in this direct chat.
+    #[serde(default)]
+    private_reply_message_id: Option<Uuid>,
     #[serde(default)]
     view_once: bool,
     #[serde(default)]
@@ -6738,6 +7153,12 @@ async fn send_message(
             "this source does not support attachments",
         ));
     }
+    if input.reply_to.is_some() && input.private_reply_message_id.is_some() {
+        return Err(AppError::bad_request_code(
+            "invalid_private_reply",
+            "reply_to and private_reply_message_id cannot be combined",
+        ));
+    }
     if input.reply_to.is_some() && !capabilities.replies {
         return Err(AppError::unsupported_capability(
             "this source does not support replies",
@@ -7007,18 +7428,47 @@ async fn send_message(
     let message_client_id = client_id
         .clone()
         .or_else(|| split_message_id.map(|id| format!("media:{id}")));
-    let reply_to_remote_id = match input.reply_to {
-        Some(reply_to) => {
-            let replied = load_message(&storage, reply_to).await?;
-            if replied.chat_id != chat.id {
-                return Err(AppError::bad_request(
-                    "reply_to must belong to the same chat",
-                ));
-            }
-            storage.get_remote_id(reply_to).await?
-        }
+    let private_reply = match input.private_reply_message_id {
+        Some(private_reply_message_id) => Some(
+            resolve_private_reply(
+                &state,
+                &session.user,
+                &storage,
+                &chat,
+                source,
+                capabilities,
+                account.as_ref(),
+                private_reply_message_id,
+            )
+            .await?,
+        ),
         None => None,
     };
+    let reply_to = private_reply
+        .as_ref()
+        .map(|private| private.source_message_id)
+        .or(input.reply_to);
+    let reply_to_remote_id = match private_reply.as_ref() {
+        Some(private) => Some(private.source_message_remote_id.clone()),
+        None => match input.reply_to {
+            Some(reply_to) => {
+                let replied = load_message(&storage, reply_to).await?;
+                if replied.chat_id != chat.id {
+                    return Err(AppError::bad_request(
+                        "reply_to must belong to the same chat",
+                    ));
+                }
+                storage.get_remote_id(reply_to).await?
+            }
+            None => None,
+        },
+    };
+    let mut placeholder_metadata = media_group_id
+        .as_deref()
+        .map(|group| crate::caption_split::media_split_metadata(group, None));
+    if let Some(private) = private_reply.as_ref() {
+        private.apply_to_metadata(&mut placeholder_metadata);
+    }
 
     let message = if let Some(existing) = retry_existing {
         if existing.status == DeliveryStatus::Failed
@@ -7063,11 +7513,9 @@ async fn send_message(
                 media_id: media.as_ref().map(|media| media.id),
                 timestamp: now(),
                 view_once: input.view_once,
-                reply_to: input.reply_to,
+                reply_to,
                 status: DeliveryStatus::Pending,
-                raw_metadata: media_group_id
-                    .as_deref()
-                    .map(|group| crate::caption_split::media_split_metadata(group, None)),
+                raw_metadata: placeholder_metadata,
                 poll: poll.clone(),
                 thread_id: thread_id.clone(),
                 source,
@@ -7214,6 +7662,15 @@ async fn send_message(
             poll: poll_payload,
             view_once: message.view_once,
             reply_to: reply_to_remote_id,
+            reply_to_chat_remote_id: private_reply
+                .as_ref()
+                .and_then(ResolvedPrivateReply::reply_to_chat_remote_id),
+            reply_to_participant: private_reply
+                .as_ref()
+                .and_then(ResolvedPrivateReply::reply_to_participant),
+            reply_to_snapshot: private_reply
+                .as_ref()
+                .and_then(ResolvedPrivateReply::reply_to_snapshot),
             thread_id: thread_id.clone(),
             mentions: media_mentions.clone(),
             mention_all: media_mention_all,
@@ -7225,6 +7682,15 @@ async fn send_message(
             remote_id: remote_id.to_owned(),
             text: bridge_text,
             reply_to_remote_id,
+            reply_to_chat_remote_id: private_reply
+                .as_ref()
+                .and_then(ResolvedPrivateReply::reply_to_chat_remote_id),
+            reply_to_participant: private_reply
+                .as_ref()
+                .and_then(ResolvedPrivateReply::reply_to_participant),
+            reply_to_snapshot: private_reply
+                .as_ref()
+                .and_then(ResolvedPrivateReply::reply_to_snapshot),
             view_once: message.view_once,
             media: media_payload,
             poll: poll_payload,
@@ -10163,6 +10629,8 @@ struct CreateScheduledInput {
     #[serde(default)]
     reply_to: Option<Uuid>,
     #[serde(default)]
+    private_reply_message_id: Option<Uuid>,
+    #[serde(default)]
     thread_id: Option<String>,
     send_at: String,
     #[serde(default)]
@@ -10177,8 +10645,7 @@ async fn create_scheduled_message(
 ) -> Result<(StatusCode, Json<ScheduledMessage>), AppError> {
     let storage = state.storage_for(&session.user).await?;
     let chat = load_chat(&storage, input.chat_id).await?;
-    let (source, _account, capabilities) =
-        chat_capabilities(&state, session.user.id, &chat).await?;
+    let (source, account, capabilities) = chat_capabilities(&state, session.user.id, &chat).await?;
     if source == Source::Sms {
         return Err(AppError::unsupported_capability(
             "SMS messages cannot be scheduled",
@@ -10204,6 +10671,12 @@ async fn create_scheduled_message(
     if input.reply_to.is_some() && !capabilities.replies {
         return Err(AppError::unsupported_capability(
             "this source does not support replies",
+        ));
+    }
+    if input.reply_to.is_some() && input.private_reply_message_id.is_some() {
+        return Err(AppError::bad_request_code(
+            "invalid_private_reply",
+            "reply_to and private_reply_message_id cannot be combined",
         ));
     }
     if input.thread_id.is_some() && !capabilities.threads {
@@ -10239,6 +10712,19 @@ async fn create_scheduled_message(
             ));
         }
     }
+    if let Some(private_reply_message_id) = input.private_reply_message_id {
+        resolve_private_reply(
+            &state,
+            &session.user,
+            &storage,
+            &chat,
+            source,
+            capabilities,
+            account.as_ref(),
+            private_reply_message_id,
+        )
+        .await?;
+    }
     if text.is_none() && input.media_ids.is_empty() {
         return Err(AppError::bad_request("a message needs text or media"));
     }
@@ -10267,6 +10753,7 @@ async fn create_scheduled_message(
                 text,
                 media_ids: input.media_ids,
                 reply_to: input.reply_to,
+                private_reply_message_id: input.private_reply_message_id,
                 thread_id: input.thread_id.as_deref().map(str::trim).map(str::to_owned),
                 send_at,
                 idempotency_key,
@@ -10988,6 +11475,9 @@ async fn create_chat_poll(
             poll: if poll.native { Some(poll) } else { None },
             view_once: false,
             reply_to: None,
+            reply_to_chat_remote_id: None,
+            reply_to_participant: None,
+            reply_to_snapshot: None,
             thread_id: None,
             mentions: Vec::new(),
             mention_all: false,
@@ -10999,6 +11489,9 @@ async fn create_chat_poll(
             remote_id: remote_id.to_owned(),
             text: Some(summary),
             reply_to_remote_id: None,
+            reply_to_chat_remote_id: None,
+            reply_to_participant: None,
+            reply_to_snapshot: None,
             view_once: false,
             media: None,
             poll: poll.native.then(|| poll.clone()),
@@ -12623,6 +13116,9 @@ async fn forward_message(
                 poll: None,
                 view_once: message.view_once,
                 reply_to: None,
+                reply_to_chat_remote_id: None,
+                reply_to_participant: None,
+                reply_to_snapshot: None,
                 thread_id: None,
                 mentions: Vec::new(),
                 mention_all: false,
@@ -12634,6 +13130,9 @@ async fn forward_message(
                 remote_id: remote_id.to_owned(),
                 text: message.text.clone(),
                 reply_to_remote_id: None,
+                reply_to_chat_remote_id: None,
+                reply_to_participant: None,
+                reply_to_snapshot: None,
                 view_once: false,
                 media: media_payload,
                 poll: None,
@@ -17736,6 +18235,18 @@ impl BridgeQuotedSnapshot {
             media_mime_type: clean(self.media_mime_type, 128),
             view_once: self.view_once,
             deleted: self.deleted,
+            private_reply: None,
+            source_chat_id: None,
+            source_chat_title: None,
+            source_sender_name: None,
+            source_sender_id: None,
+            source_message_id: None,
+            source_remote_id: None,
+            source_kind: None,
+            source_text_snapshot: None,
+            source_media_kind: None,
+            source_view_once: None,
+            source_deleted: None,
         };
         if view_once || deleted {
             // Never keep view-once/deleted content in the fallback snapshot.
@@ -17828,6 +18339,49 @@ impl BridgeMessage {
                     },
                     view_once: snapshot.view_once,
                     deleted: snapshot.deleted,
+                    private_reply: snapshot.private_reply,
+                    source_chat_id: snapshot.source_chat_id,
+                    source_chat_title: snapshot
+                        .source_chat_title
+                        .as_deref()
+                        .map(|value| value.trim().chars().take(200).collect::<String>())
+                        .filter(|value| !value.is_empty()),
+                    source_sender_name: snapshot
+                        .source_sender_name
+                        .as_deref()
+                        .map(|value| value.trim().chars().take(200).collect::<String>())
+                        .filter(|value| !value.is_empty()),
+                    source_sender_id: snapshot
+                        .source_sender_id
+                        .as_deref()
+                        .map(|value| value.trim().chars().take(256).collect::<String>())
+                        .filter(|value| !value.is_empty()),
+                    source_message_id: snapshot.source_message_id,
+                    source_remote_id: snapshot
+                        .source_remote_id
+                        .as_deref()
+                        .map(|value| value.trim().chars().take(256).collect::<String>())
+                        .filter(|value| !value.is_empty()),
+                    source_kind: snapshot.source_kind,
+                    source_text_snapshot: if snapshot.view_once == Some(true)
+                        || snapshot.deleted == Some(true)
+                    {
+                        None
+                    } else {
+                        snapshot
+                            .source_text_snapshot
+                            .as_deref()
+                            .and_then(crate::models::reply_text_snippet)
+                    },
+                    source_media_kind: if snapshot.view_once == Some(true)
+                        || snapshot.deleted == Some(true)
+                    {
+                        None
+                    } else {
+                        snapshot.source_media_kind
+                    },
+                    source_view_once: snapshot.source_view_once,
+                    source_deleted: snapshot.source_deleted,
                 })
             });
         let remote_id = (reply_to.is_none())
@@ -39983,6 +40537,825 @@ mod tests {
         let sends = captured.lock().expect("capture lock").clone();
         assert_eq!(sends.len(), 1, "{sends:?}");
         assert_eq!(sends[0]["reply_to_remote_id"], "wa-reply-in");
+        assert!(
+            sends[0].get("reply_to_chat_remote_id").is_none(),
+            "{sends:?}"
+        );
+        assert!(sends[0].get("reply_to_participant").is_none(), "{sends:?}");
+        assert!(sends[0].get("reply_to_snapshot").is_none(), "{sends:?}");
+    }
+
+    #[tokio::test]
+    async fn private_reply_message_id_stores_native_quote_and_bridge_payload() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "native-private-reply").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let dm = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420123@s.whatsapp.net".to_owned()),
+                title: "Matyas Forejtek".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("dm");
+        let group = seed_group_chat(
+            &storage,
+            "Team",
+            "120363-group-private@g.us",
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        let source = seed_group_message(
+            &storage,
+            group.id,
+            "ed26ffc5-msg",
+            Some("420123@s.whatsapp.net"),
+            Some("Matyas Forejtek"),
+            Direction::Incoming,
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", dm.id),
+                &json!({"text": "ahoj soukrome", "private_reply_message_id": source.id}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert_eq!(sends[0]["remote_id"], "420123@s.whatsapp.net");
+        assert_eq!(sends[0]["text"], "ahoj soukrome");
+        assert_eq!(sends[0]["reply_to_remote_id"], "ed26ffc5-msg");
+        assert_eq!(
+            sends[0]["reply_to_chat_remote_id"],
+            "120363-group-private@g.us"
+        );
+        assert_eq!(sends[0]["reply_to_participant"], "420123@s.whatsapp.net");
+        let snapshot = &sends[0]["reply_to_snapshot"];
+        assert_eq!(snapshot["remote_id"], "ed26ffc5-msg");
+        assert_eq!(snapshot["sender_remote_id"], "420123@s.whatsapp.net");
+        assert_eq!(snapshot["sender_name"], "Matyas Forejtek");
+        assert_eq!(snapshot["text"], "hello group");
+        assert_eq!(snapshot["kind"], "text");
+        assert_eq!(snapshot["view_once"], false);
+        assert_eq!(snapshot["deleted"], false);
+        assert_eq!(snapshot["from_me"], false);
+
+        assert_eq!(body["chat_id"], dm.id.to_string());
+        assert_eq!(body["reply_to"], source.id.to_string());
+        let stored = &body["raw_metadata"]["quoted_snapshot"];
+        assert_eq!(stored["private_reply"], true);
+        assert_eq!(stored["source_chat_id"], group.id.to_string());
+        assert_eq!(stored["source_chat_title"], "Team");
+        assert_eq!(stored["source_sender_name"], "Matyas Forejtek");
+        assert_eq!(stored["source_sender_id"], "420123@s.whatsapp.net");
+        assert_eq!(stored["source_message_id"], source.id.to_string());
+        assert_eq!(stored["source_remote_id"], "ed26ffc5-msg");
+        assert_eq!(stored["source_kind"], "text");
+        assert_eq!(stored["source_text_snapshot"], "hello group");
+        let hydrated = &body["reply"];
+        assert_eq!(hydrated["private_reply"], true);
+        assert_eq!(hydrated["id"], source.id.to_string());
+        assert_eq!(hydrated["source_chat_id"], group.id.to_string());
+        assert_eq!(hydrated["source_chat_title"], "Team");
+        assert_eq!(hydrated["source_sender_name"], "Matyas Forejtek");
+        assert_eq!(hydrated["source_sender_id"], "420123@s.whatsapp.net");
+        assert_eq!(hydrated["source_message_id"], source.id.to_string());
+        assert_eq!(hydrated["source_remote_id"], "ed26ffc5-msg");
+        assert_eq!(hydrated["source_kind"], "text");
+        assert_eq!(hydrated["source_text_snapshot"], "hello group");
+        assert_eq!(hydrated["text"], "hello group");
+        assert_eq!(hydrated["sender_id"], "420123@s.whatsapp.net");
+
+        // Cross-chat hydration works on list and compact sync reads too.
+        let (status, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages?compact=1", dm.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let listed = page["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|message| message["id"] == body["id"])
+            .expect("outgoing private reply");
+        assert_eq!(listed["reply"]["private_reply"], true);
+        assert_eq!(listed["reply"]["source_chat_id"], group.id.to_string());
+        assert_eq!(listed["reply"]["source_message_id"], source.id.to_string());
+        assert_eq!(listed["reply"]["text"], "hello group");
+        assert_eq!(
+            listed["raw_metadata"]["quoted_snapshot"]["private_reply"],
+            true
+        );
+    }
+
+    #[tokio::test]
+    async fn private_reply_matches_peer_through_lid_alias() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "private-reply-lid").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        storage
+            .upsert_chat_alias("555@lid", "420555@s.whatsapp.net", None)
+            .await
+            .expect("alias");
+        let dm = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420555@s.whatsapp.net".to_owned()),
+                title: "Bob".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("dm");
+        let group = seed_group_chat(
+            &storage,
+            "Alias group",
+            "120363-alias-private@g.us",
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        let source = seed_group_message(
+            &storage,
+            group.id,
+            "wa-alias-source",
+            Some("555@lid"),
+            Some("Bob"),
+            Direction::Incoming,
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", dm.id),
+                &json!({"text": "quoted", "private_reply_message_id": source.id}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["reply"]["source_sender_id"], "555@lid");
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert_eq!(sends[0]["reply_to_participant"], "555@lid");
+        assert_eq!(
+            sends[0]["reply_to_chat_remote_id"],
+            "120363-alias-private@g.us"
+        );
+    }
+
+    #[tokio::test]
+    async fn private_reply_rejects_bad_sources_peers_and_unsupported_sources() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "private-reply-validation").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let dm = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420123@s.whatsapp.net".to_owned()),
+                title: "Anna".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("dm");
+        let other_dm = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420999@s.whatsapp.net".to_owned()),
+                title: "Other".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("other dm");
+        let group = seed_group_chat(
+            &storage,
+            "Team",
+            "120363-validation@g.us",
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        let source = seed_group_message(
+            &storage,
+            group.id,
+            "wa-validation-source",
+            Some("420123@s.whatsapp.net"),
+            Some("Anna"),
+            Direction::Incoming,
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        let url = format!("/api/v1/chats/{}/messages", dm.id);
+
+        // Mismatched DM peer.
+        let (status, error) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", other_dm.id),
+                &json!({"text": "quoted", "private_reply_message_id": source.id}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{error}");
+        assert_eq!(
+            error["error"]["code"], "private_reply_peer_mismatch",
+            "{error}"
+        );
+
+        // Deleted and hidden sources.
+        let deleted = seed_group_message(
+            &storage,
+            group.id,
+            "wa-validation-deleted",
+            Some("420123@s.whatsapp.net"),
+            Some("Anna"),
+            Direction::Incoming,
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        storage
+            .mark_deleted(deleted.id, None)
+            .await
+            .expect("delete");
+        let (status, error) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "quoted", "private_reply_message_id": deleted.id}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+        assert_eq!(error["error"]["code"], "invalid_private_reply", "{error}");
+        let hidden = seed_group_message(
+            &storage,
+            group.id,
+            "wa-validation-hidden",
+            Some("420123@s.whatsapp.net"),
+            Some("Anna"),
+            Direction::Incoming,
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        storage.mark_hidden(hidden.id).await.expect("hide");
+        let (status, error) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "quoted", "private_reply_message_id": hidden.id}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+        assert_eq!(error["error"]["code"], "invalid_private_reply", "{error}");
+
+        // Own outgoing message in the group.
+        let own = seed_group_message(
+            &storage,
+            group.id,
+            "wa-validation-self",
+            Some(&user.id.to_string()),
+            Some("Me"),
+            Direction::Outgoing,
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        let (status, error) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "quoted", "private_reply_message_id": own.id}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+        assert_eq!(error["error"]["code"], "private_reply_self", "{error}");
+
+        // Source chat is not a group.
+        let direct_with_message = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420555@s.whatsapp.net".to_owned()),
+                title: "Direct source".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("direct source");
+        let direct_source = seed_group_message(
+            &storage,
+            direct_with_message.id,
+            "wa-direct-source",
+            Some("420123@s.whatsapp.net"),
+            Some("Anna"),
+            Direction::Incoming,
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        let (status, error) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "quoted", "private_reply_message_id": direct_source.id}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+        assert_eq!(error["error"]["code"], "private_reply_not_group", "{error}");
+
+        // Target is not a direct chat.
+        let (status, error) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", group.id),
+                &json!({"text": "quoted", "private_reply_message_id": source.id}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+        assert_eq!(
+            error["error"]["code"], "private_reply_not_direct",
+            "{error}"
+        );
+
+        // reply_to and private_reply_message_id are mutually exclusive.
+        let (status, error) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({
+                    "text": "quoted",
+                    "reply_to": source.id,
+                    "private_reply_message_id": source.id
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+        assert_eq!(error["error"]["code"], "invalid_private_reply", "{error}");
+
+        // Unsupported source returns 409 with details so clients can fall back.
+        let telegram = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("tg-peer".to_owned()),
+                title: "Telegram peer".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Telegram,
+                account_id: None,
+            })
+            .await
+            .expect("telegram chat");
+        let (status, error) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", telegram.id),
+                &json!({"text": "quoted", "private_reply_message_id": source.id}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{error}");
+        assert_eq!(
+            error["error"]["code"], "private_reply_unsupported",
+            "{error}"
+        );
+        assert_eq!(error["error"]["details"]["source"], "telegram");
+        assert!(captured.lock().expect("capture lock").is_empty());
+    }
+
+    #[tokio::test]
+    async fn private_reply_rejects_self_sender_through_lid_alias() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "private-reply-self").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420888@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        storage
+            .upsert_chat_alias("666@lid", "420888@s.whatsapp.net", Some(account.id))
+            .await
+            .expect("alias");
+        let dm = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420123@s.whatsapp.net".to_owned()),
+                title: "Anna".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("dm");
+        let group = seed_group_chat(
+            &storage,
+            "Self group",
+            "120363-self-private@g.us",
+            Source::Whatsapp,
+            Some(account.id),
+        )
+        .await;
+        let source = seed_group_message(
+            &storage,
+            group.id,
+            "wa-self-source",
+            Some("666@lid"),
+            Some("Me"),
+            Direction::Incoming,
+            Source::Whatsapp,
+            Some(account.id),
+        )
+        .await;
+        let (status, error) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", dm.id),
+                &json!({"text": "quoted", "private_reply_message_id": source.id}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+        assert_eq!(error["error"]["code"], "private_reply_self", "{error}");
+        assert!(captured.lock().expect("capture lock").is_empty());
+    }
+
+    #[tokio::test]
+    async fn private_reply_redacts_view_once_source_snapshot() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "private-reply-view-once").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let dm = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420123@s.whatsapp.net".to_owned()),
+                title: "Anna".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("dm");
+        let group = seed_group_chat(
+            &storage,
+            "Once group",
+            "120363-once-private@g.us",
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        let source = storage
+            .insert_message(NewMessage {
+                client_id: None,
+                id: None,
+                chat_id: group.id,
+                remote_id: Some("wa-once-source".to_owned()),
+                sender_id: Some("420123@s.whatsapp.net".to_owned()),
+                sender_name: Some("Anna".to_owned()),
+                sender_avatar: None,
+                direction: Direction::Incoming,
+                kind: MessageKind::Image,
+                text: Some("view once secret caption".to_owned()),
+                media_id: None,
+                timestamp: now(),
+                view_once: true,
+                reply_to: None,
+                status: DeliveryStatus::Delivered,
+                raw_metadata: None,
+                poll: None,
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("source");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", dm.id),
+                &json!({"text": "quoted", "private_reply_message_id": source.id}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert!(!body.to_string().contains("view once secret caption"));
+        assert_eq!(body["reply"]["private_reply"], true);
+        assert_eq!(body["reply"]["text"], "View-once photo");
+        assert!(body["reply"]["media"].is_null());
+        assert!(body["reply"]
+            .get("source_text_snapshot")
+            .is_none_or(Value::is_null));
+        assert_eq!(body["reply"]["source_kind"], "image");
+        assert_eq!(body["reply"]["source_view_once"], true);
+        assert_ne!(body["reply"]["source_deleted"].as_bool(), Some(true));
+        assert!(body["reply"]
+            .get("source_media_kind")
+            .is_none_or(Value::is_null));
+        let stored = &body["raw_metadata"]["quoted_snapshot"];
+        assert_eq!(stored["private_reply"], true);
+        assert_eq!(stored["view_once"], true);
+        assert_eq!(stored["source_view_once"], true);
+        assert_eq!(stored["source_deleted"], false);
+        assert!(stored.get("text_snippet").is_none_or(Value::is_null));
+        assert!(stored
+            .get("source_text_snapshot")
+            .is_none_or(Value::is_null));
+        assert!(stored.get("media_kind").is_none_or(Value::is_null));
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        let snapshot = &sends[0]["reply_to_snapshot"];
+        assert_eq!(snapshot["view_once"], true);
+        assert_eq!(snapshot["deleted"], false);
+        assert!(snapshot.get("text").is_none_or(Value::is_null));
+        assert!(snapshot.get("media_kind").is_none_or(Value::is_null));
+        assert_eq!(sends[0]["reply_to_remote_id"], "wa-once-source");
+    }
+
+    #[tokio::test]
+    async fn private_reply_hydrates_source_metadata_after_source_is_deleted() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "private-reply-deleted-later").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let dm = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420123@s.whatsapp.net".to_owned()),
+                title: "Anna".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("dm");
+        let group = seed_group_chat(
+            &storage,
+            "Deleted later group",
+            "120363-deleted-private@g.us",
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        let source = seed_group_message(
+            &storage,
+            group.id,
+            "wa-deleted-later-source",
+            Some("420123@s.whatsapp.net"),
+            Some("Anna"),
+            Direction::Incoming,
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", dm.id),
+                &json!({"text": "quoted", "private_reply_message_id": source.id}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(captured.lock().expect("capture lock").len(), 1);
+        storage
+            .mark_deleted(source.id, None)
+            .await
+            .expect("delete source");
+        let reply = storage
+            .get_message(
+                body["id"]
+                    .as_str()
+                    .expect("message id")
+                    .parse()
+                    .expect("uuid"),
+            )
+            .await
+            .expect("get")
+            .expect("message")
+            .reply
+            .expect("preview");
+        assert!(reply.deleted);
+        assert!(reply.private_reply);
+        assert_eq!(reply.source_chat_id, Some(group.id));
+        assert_eq!(reply.source_message_id, Some(source.id));
+        assert_eq!(reply.source_sender_name.as_deref(), Some("Anna"));
+        assert!(reply.source_deleted);
+        assert_eq!(reply.text, None);
+        assert_eq!(reply.source_text_snapshot, None);
+    }
+
+    #[tokio::test]
+    async fn scheduled_private_reply_validates_and_sends_native_quote() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+            config.scheduler_enabled = false;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "scheduled-private-reply").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let dm = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420123@s.whatsapp.net".to_owned()),
+                title: "Anna".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("dm");
+        let other_dm = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420999@s.whatsapp.net".to_owned()),
+                title: "Other".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("other dm");
+        let group = seed_group_chat(
+            &storage,
+            "Scheduled group",
+            "120363-scheduled-private@g.us",
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        let source = seed_group_message(
+            &storage,
+            group.id,
+            "wa-scheduled-source",
+            Some("420123@s.whatsapp.net"),
+            Some("Anna"),
+            Direction::Incoming,
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        let future = (now() + chrono::Duration::hours(1)).to_rfc3339();
+
+        // Mismatched peer is rejected at schedule creation.
+        let (status, error) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/scheduled",
+                &json!({
+                    "chat_id": other_dm.id,
+                    "text": "later",
+                    "private_reply_message_id": source.id,
+                    "send_at": future
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{error}");
+        assert_eq!(
+            error["error"]["code"], "private_reply_peer_mismatch",
+            "{error}"
+        );
+
+        // Deleted source is rejected at schedule creation.
+        let deleted = seed_group_message(
+            &storage,
+            group.id,
+            "wa-scheduled-deleted",
+            Some("420123@s.whatsapp.net"),
+            Some("Anna"),
+            Direction::Incoming,
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        storage
+            .mark_deleted(deleted.id, None)
+            .await
+            .expect("delete");
+        let (status, error) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/scheduled",
+                &json!({
+                    "chat_id": dm.id,
+                    "text": "later",
+                    "private_reply_message_id": deleted.id,
+                    "send_at": future
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+        assert_eq!(error["error"]["code"], "invalid_private_reply", "{error}");
+
+        // Valid schedule stores the source id and sends the native quote.
+        let (status, scheduled) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/scheduled",
+                &json!({
+                    "chat_id": dm.id,
+                    "text": "later private",
+                    "private_reply_message_id": source.id,
+                    "send_at": future
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{scheduled}");
+        assert_eq!(scheduled["private_reply_message_id"], source.id.to_string());
+        let scheduled_id: Uuid =
+            serde_json::from_value(scheduled["id"].clone()).expect("scheduled id");
+        server
+            .state
+            .db
+            .force_scheduled_due(scheduled_id, crate::models::now_ms() - 1_000)
+            .await
+            .expect("due");
+        crate::scheduler::tick(&server.state).await.expect("tick");
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert_eq!(sends[0]["text"], "later private");
+        assert_eq!(sends[0]["reply_to_remote_id"], "wa-scheduled-source");
+        assert_eq!(
+            sends[0]["reply_to_chat_remote_id"],
+            "120363-scheduled-private@g.us"
+        );
+        assert_eq!(sends[0]["reply_to_participant"], "420123@s.whatsapp.net");
+        assert_eq!(sends[0]["reply_to_snapshot"]["text"], "hello group");
+        let sent = storage
+            .get_message(scheduled_id)
+            .await
+            .expect("get")
+            .expect("scheduled message");
+        assert_eq!(sent.reply_to, Some(source.id));
+        let reply = sent.reply.expect("hydrated private reply");
+        assert!(reply.private_reply);
+        assert_eq!(reply.source_chat_id, Some(group.id));
+        assert_eq!(reply.source_message_id, Some(source.id));
+        assert_eq!(reply.text.as_deref(), Some("hello group"));
     }
 
     #[tokio::test]
@@ -50369,6 +51742,7 @@ mod tests {
                     text: Some(text.to_owned()),
                     media_ids: Vec::new(),
                     reply_to: None,
+                    private_reply_message_id: None,
                     thread_id: None,
                     send_at,
                     idempotency_key: None,
@@ -62010,6 +63384,7 @@ mod tests {
                     text: Some("scheduled caption".to_owned()),
                     media_ids: vec![media_uuid],
                     reply_to: None,
+                    private_reply_message_id: None,
                     thread_id: None,
                     send_at: crate::models::from_ms(crate::models::now_ms() - 1_000),
                     idempotency_key: None,
@@ -62082,6 +63457,7 @@ mod tests {
                     text: Some("retry caption".to_owned()),
                     media_ids: vec![media_uuid],
                     reply_to: None,
+                    private_reply_message_id: None,
                     thread_id: None,
                     send_at: crate::models::from_ms(crate::models::now_ms() - 1_000),
                     idempotency_key: None,
@@ -66831,6 +68207,7 @@ mod tests {
                     text: Some("scheduled caption".to_owned()),
                     media_ids: vec![media_uuid],
                     reply_to: None,
+                    private_reply_message_id: None,
                     thread_id: None,
                     send_at: crate::models::from_ms(crate::models::now_ms() - 1_000),
                     idempotency_key: None,

@@ -287,9 +287,36 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
         None
     };
     let media_group_id = split_caption.as_ref().map(|_| Uuid::new_v4().to_string());
-    let raw_metadata = media_group_id
+    let private_reply = match claim.private_reply_message_id {
+        Some(private_reply_message_id) => {
+            match crate::api::resolve_private_reply(
+                state,
+                &user,
+                &storage,
+                &chat,
+                source,
+                capabilities,
+                account.as_ref(),
+                private_reply_message_id,
+            )
+            .await
+            {
+                Ok(resolved) => Some(resolved),
+                Err(error) => return fail(state, &claim, error.code()).await,
+            }
+        }
+        None => None,
+    };
+    let mut raw_metadata = media_group_id
         .as_deref()
         .map(|group| crate::caption_split::media_split_metadata(group, None));
+    if let Some(private_reply) = private_reply.as_ref() {
+        private_reply.apply_to_metadata(&mut raw_metadata);
+    }
+    let reply_to = private_reply
+        .as_ref()
+        .map(|private| private.source_message_id)
+        .or(claim.reply_to);
 
     // The local row uses the scheduled id. A duplicate-id conflict means a
     // previous attempt already inserted it, which is exactly the idempotency
@@ -313,7 +340,7 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
             media_id: media.as_ref().map(|media| media.id),
             timestamp: now(),
             view_once: media.as_ref().is_some_and(|media| media.view_once),
-            reply_to: claim.reply_to,
+            reply_to,
             status: DeliveryStatus::Pending,
             raw_metadata,
             poll: None,
@@ -371,9 +398,12 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
         return Ok(());
     }
 
-    let reply_to_remote_id = match claim.reply_to {
-        Some(reply_to) => storage.get_remote_id(reply_to).await?,
-        None => None,
+    let reply_to_remote_id = match private_reply.as_ref() {
+        Some(private) => Some(private.source_message_remote_id.clone()),
+        None => match claim.reply_to {
+            Some(reply_to) => storage.get_remote_id(reply_to).await?,
+            None => None,
+        },
     };
     let media_payload = media.as_ref().map(|media| {
         let voice_note = media.kind == MediaKind::Audio && media.voice_note;
@@ -418,6 +448,15 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
                 poll: None,
                 view_once: message.view_once,
                 reply_to: reply_to_remote_id,
+                reply_to_chat_remote_id: private_reply
+                    .as_ref()
+                    .and_then(crate::api::ResolvedPrivateReply::reply_to_chat_remote_id),
+                reply_to_participant: private_reply
+                    .as_ref()
+                    .and_then(crate::api::ResolvedPrivateReply::reply_to_participant),
+                reply_to_snapshot: private_reply
+                    .as_ref()
+                    .and_then(crate::api::ResolvedPrivateReply::reply_to_snapshot),
                 thread_id: claim.thread_id.clone(),
                 mentions: Vec::new(),
                 mention_all: false,
@@ -434,6 +473,15 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
                     remote_id: remote_id.to_owned(),
                     text: delivery_text.clone(),
                     reply_to_remote_id,
+                    reply_to_chat_remote_id: private_reply
+                        .as_ref()
+                        .and_then(crate::api::ResolvedPrivateReply::reply_to_chat_remote_id),
+                    reply_to_participant: private_reply
+                        .as_ref()
+                        .and_then(crate::api::ResolvedPrivateReply::reply_to_participant),
+                    reply_to_snapshot: private_reply
+                        .as_ref()
+                        .and_then(crate::api::ResolvedPrivateReply::reply_to_snapshot),
                     view_once: message.view_once,
                     media: media_payload,
                     poll: None,

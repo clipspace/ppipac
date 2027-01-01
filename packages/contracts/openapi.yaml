@@ -1646,9 +1646,9 @@ paths:
         direction; otherwise a direct chat row is created and broadcast as
         `chat.updated`. Idempotent: repeated calls return the same chat.
         Deleted messages, outgoing messages, direct/channel chats, other
-        users' messages and unresolvable senders are rejected. Cross-chat
-        quoting is not supported by the bridge, so a send to the new chat must
-        not use the group message as `reply_to`.
+        users' messages and unresolvable senders are rejected. To quote the
+        original group message natively in the DM, send the next message with
+        `private_reply_message_id` instead of `reply_to`.
       requestBody:
         required: true
         content:
@@ -2042,6 +2042,10 @@ paths:
         forwards outgoing messages through the bridge when WhatsApp is connected.
         Passing a `client_id` makes the request idempotent per chat: a retry
         with the same key returns the existing message instead of duplicating it.
+        In a direct chat, `private_reply_message_id` quotes a group message from
+        another group chat natively on WhatsApp (validated against the DM peer);
+        sources without native cross-chat quoting return 409
+        `private_reply_unsupported` so clients can fall back to a text quote.
       parameters:
         - $ref: "#/components/parameters/ChatId"
       requestBody:
@@ -2061,8 +2065,12 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "423":
           $ref: "#/components/responses/Locked"
         "500":
@@ -5747,6 +5755,12 @@ components:
         reply_to:
           type: [string, "null"]
           format: uuid
+        private_reply_message_id:
+          type: [string, "null"]
+          format: uuid
+          description: |
+            Source group message id for a scheduled native private reply;
+            omitted for ordinary scheduled messages.
         thread_id:
           type: [string, "null"]
         send_at:
@@ -5901,6 +5915,13 @@ components:
         reply_to:
           type: [string, "null"]
           format: uuid
+        private_reply_message_id:
+          type: [string, "null"]
+          format: uuid
+          description: |
+            Id of a group message in another group chat to quote natively as a
+            private reply in a direct chat. Validated at schedule creation and
+            again when the scheduled send runs.
         thread_id:
           type: [string, "null"]
         send_at:
@@ -6182,6 +6203,42 @@ components:
         created_at:
           type: [string, "null"]
           format: date-time
+        private_reply:
+          type: boolean
+          description: |
+            True when this preview quotes a group message from another chat as
+            a native private reply in a DM.
+        source_chat_id:
+          type: [string, "null"]
+          format: uuid
+          description: Group chat containing the quoted source message.
+        source_chat_title:
+          type: [string, "null"]
+        source_sender_id:
+          type: [string, "null"]
+        source_sender_name:
+          type: [string, "null"]
+        source_message_id:
+          type: [string, "null"]
+          format: uuid
+          description: Local id of the quoted source message in `source_chat_id`.
+        source_remote_id:
+          type: [string, "null"]
+        source_kind:
+          oneOf:
+            - $ref: "#/components/schemas/MessageKind"
+            - type: "null"
+        source_text_snapshot:
+          type: [string, "null"]
+          description: Bounded text snapshot, omitted for view-once/deleted content.
+        source_media_kind:
+          oneOf:
+            - $ref: "#/components/schemas/MediaKind"
+            - type: "null"
+        source_view_once:
+          type: boolean
+        source_deleted:
+          type: boolean
 
     Message:
       type: object
@@ -6333,7 +6390,11 @@ components:
             `missed`/`declined`/`answered` states. `quoted_snapshot` carries
             the bridge's bounded quoted-message snapshot fallback and
             `reply_to_remote_id` the target network id when no local target row
-            was stored yet.
+            was stored yet. Native private replies store `quoted_snapshot` with
+            `private_reply: true` plus bounded `source_chat_id`,
+            `source_chat_title`, `source_sender_id`, `source_sender_name`,
+            `source_message_id`, `source_remote_id`, `source_kind` and
+            `source_text_snapshot` (redacted for view-once/deleted content).
 
     MentionRef:
       type: object
@@ -6619,6 +6680,14 @@ components:
         reply_to:
           type: string
           format: uuid
+        private_reply_message_id:
+          type: string
+          format: uuid
+          description: |
+            Id of a group message in another group chat to quote natively as a
+            private reply in this direct chat. Mutually exclusive with
+            `reply_to`. WhatsApp only; other sources return 409
+            `private_reply_unsupported` so clients fall back to a text prefix.
         view_once:
           type: boolean
           default: false

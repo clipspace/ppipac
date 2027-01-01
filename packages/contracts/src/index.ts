@@ -1080,6 +1080,8 @@ export interface ScheduledMessage {
   text: string | null;
   media_ids: string[];
   reply_to: string | null;
+  /** Source group message id for a scheduled native private reply, if any. */
+  private_reply_message_id?: string | null;
   thread_id: string | null;
   send_at: string;
   status: ScheduledStatus;
@@ -1415,6 +1417,24 @@ export interface QuotedMessageSnapshot {
   media_mime_type?: string;
   view_once?: boolean;
   deleted?: boolean;
+  /**
+   * True for a native private reply quoting a group message into a DM. The
+   * source_* fields identify the group chat/sender/message for the quote card
+   * and tap-jump; source_text_snapshot is bounded and redacted for view-once
+   * or deleted content.
+   */
+  private_reply?: boolean;
+  source_chat_id?: string;
+  source_chat_title?: string;
+  source_sender_name?: string;
+  source_sender_id?: string;
+  source_message_id?: string;
+  source_remote_id?: string;
+  source_kind?: MessageKind;
+  source_text_snapshot?: string;
+  source_media_kind?: MediaKind;
+  source_view_once?: boolean;
+  source_deleted?: boolean;
 }
 
 /** Metadata-only media reference on a reply preview; never carries bytes. */
@@ -1442,6 +1462,22 @@ export interface MessageReplyPreview {
   media?: MessageReplyMedia | null;
   deleted: boolean;
   created_at?: string | null;
+  /** True when this quotes a group message as a native private reply in a DM. */
+  private_reply?: boolean;
+  /** Group chat that contains the quoted source message (tap-jump target). */
+  source_chat_id?: string | null;
+  source_chat_title?: string | null;
+  source_sender_id?: string | null;
+  source_sender_name?: string | null;
+  /** Local id of the quoted source message in `source_chat_id`. */
+  source_message_id?: string | null;
+  source_remote_id?: string | null;
+  source_kind?: MessageKind | null;
+  /** Bounded, redacted source text snapshot. */
+  source_text_snapshot?: string | null;
+  source_media_kind?: MediaKind | null;
+  source_view_once?: boolean;
+  source_deleted?: boolean;
 }
 
 export interface Message {
@@ -1775,6 +1811,13 @@ interface MessageCreateBase {
   client_id?: string;
   /** Id of a message in the same chat to quote. */
   reply_to?: string;
+  /**
+   * Id of a group message in another group chat to quote natively as a
+   * private reply in this direct chat. Mutually exclusive with `reply_to`.
+   * WhatsApp only; other sources reject with 409 `private_reply_unsupported`
+   * so clients fall back to a plain text quote prefix.
+   */
+  private_reply_message_id?: string;
   view_once?: boolean;
   /**
    * Network ids (`ChatParticipant.id`) the text mentions. The server rewrites

@@ -209,11 +209,39 @@ pub struct MessageReplyPreview {
     pub deleted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<DateTime<Utc>>,
+    /// True when this preview quotes a message from another chat through a
+    /// native private reply; expands the source chat/sender/message fields.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub private_reply: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_chat_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_chat_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_sender_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_sender_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_message_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_remote_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_kind: Option<MessageKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_text_snapshot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_media_kind: Option<MediaKind>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub source_view_once: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub source_deleted: bool,
 }
 
 /// Bridge-provided quoted-message snapshot, persisted in
 /// `raw_metadata.quoted_snapshot` and used as the fallback preview when the
-/// quoted target row was never stored on this server.
+/// quoted target row was never stored on this server. A native private reply
+/// (cross-chat quote from a group message in a DM) also stores
+/// `private_reply: true` plus the bounded source chat/sender/message fields.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct QuotedMessageSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -234,6 +262,30 @@ pub struct QuotedMessageSnapshot {
     pub view_once: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_reply: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_chat_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_chat_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_sender_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_sender_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_message_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_remote_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_kind: Option<MessageKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_text_snapshot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_media_kind: Option<MediaKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_view_once: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_deleted: Option<bool>,
 }
 
 /// Metadata key the server sets when a bridge reports a disappearing message.
@@ -817,6 +869,8 @@ pub struct ScheduledMessage {
     pub text: Option<String>,
     pub media_ids: Vec<Uuid>,
     pub reply_to: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_reply_message_id: Option<Uuid>,
     pub thread_id: Option<String>,
     pub send_at: DateTime<Utc>,
     pub status: ScheduledStatus,

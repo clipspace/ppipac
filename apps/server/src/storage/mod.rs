@@ -3284,6 +3284,18 @@ impl UserStorage {
         Ok((message, true))
     }
 
+    /// Whether a message row is hidden from listings (the per-user hidden
+    /// tombstone used for cleared chats). Used to reject private replies to
+    /// hidden source messages.
+    pub async fn message_is_hidden(&self, id: Uuid) -> Result<bool, AppError> {
+        let hidden: Option<Option<i64>> =
+            sqlx::query_scalar("SELECT hidden_at FROM messages WHERE id = ?")
+                .bind(id.to_string())
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(hidden.flatten().is_some())
+    }
+
     pub async fn get_message(&self, id: Uuid) -> Result<Option<Message>, AppError> {
         let query = format!("{MESSAGE_SELECT} WHERE m.id = ?");
         let row = sqlx::query(&query)
@@ -3348,13 +3360,29 @@ impl UserStorage {
             }
         }
         for message in messages.iter_mut() {
+            let private_snapshot = quoted_snapshot_from_metadata(message.raw_metadata.as_ref())
+                .filter(|snapshot| snapshot.private_reply == Some(true));
             let target = message.reply_to.and_then(|target_id| {
-                targets
-                    .get(&target_id)
-                    .filter(|(target, _)| target.chat_id == message.chat_id)
+                targets.get(&target_id).filter(|(target, _)| {
+                    target.chat_id == message.chat_id
+                        || private_snapshot.as_ref().is_some_and(|snapshot| {
+                            snapshot.source_message_id == Some(target.id)
+                                && snapshot.source_chat_id == Some(target.chat_id)
+                        })
+                })
             });
             message.reply = match target {
-                Some((target, hidden)) => Some(reply_preview_from_target(target, *hidden)),
+                Some((target, hidden)) => {
+                    let mut preview = reply_preview_from_target(target, *hidden);
+                    if let Some(snapshot) = private_snapshot.as_ref() {
+                        let redacted = preview.deleted
+                            || target.view_once
+                            || snapshot.view_once == Some(true)
+                            || snapshot.deleted == Some(true);
+                        enrich_private_reply_preview(&mut preview, snapshot, redacted);
+                    }
+                    Some(preview)
+                }
                 None => reply_preview_from_snapshot(message.raw_metadata.as_ref()),
             };
         }
@@ -4359,11 +4387,25 @@ impl UserStorage {
                         let mut changed_metadata = false;
                         if let Some(owner_map) = merged.as_object_mut() {
                             if let Some(ph_map) = placeholder_meta.as_object() {
+                                let placeholder_private = ph_map
+                                    .get(QUOTED_SNAPSHOT_METADATA_KEY)
+                                    .and_then(|value| value.get("private_reply"))
+                                    .and_then(Value::as_bool)
+                                    == Some(true);
                                 for (key, value) in ph_map {
                                     // `send_error` describes the placeholder's
                                     // old failure; the owner is the delivered
                                     // echo and must not inherit it.
                                     if key == "send_error" {
+                                        continue;
+                                    }
+                                    // A server-built private-reply snapshot is
+                                    // authoritative over the echo's generic
+                                    // quote snapshot; without it the DM quote
+                                    // would lose its cross-chat fields.
+                                    if key == QUOTED_SNAPSHOT_METADATA_KEY && placeholder_private {
+                                        owner_map.insert(key.clone(), value.clone());
+                                        changed_metadata = true;
                                         continue;
                                     }
                                     if !owner_map.contains_key(key) {
@@ -12701,6 +12743,18 @@ fn reply_preview_from_target(target: &Message, hidden: bool) -> MessageReplyPrev
             media: None,
             deleted: true,
             created_at: Some(target.timestamp),
+            private_reply: false,
+            source_chat_id: None,
+            source_chat_title: None,
+            source_sender_id: None,
+            source_sender_name: None,
+            source_message_id: None,
+            source_remote_id: None,
+            source_kind: None,
+            source_text_snapshot: None,
+            source_media_kind: None,
+            source_view_once: false,
+            source_deleted: true,
         };
     }
     let text = if target.view_once {
@@ -12732,6 +12786,73 @@ fn reply_preview_from_target(target: &Message, hidden: bool) -> MessageReplyPrev
         media,
         deleted: false,
         created_at: Some(target.timestamp),
+        private_reply: false,
+        source_chat_id: None,
+        source_chat_title: None,
+        source_sender_id: None,
+        source_sender_name: None,
+        source_message_id: None,
+        source_remote_id: None,
+        source_kind: None,
+        source_text_snapshot: None,
+        source_media_kind: None,
+        source_view_once: false,
+        source_deleted: false,
+    }
+}
+
+fn quoted_snapshot_from_metadata(raw_metadata: Option<&Value>) -> Option<QuotedMessageSnapshot> {
+    let raw = raw_metadata?;
+    let snapshot_value = raw.get(QUOTED_SNAPSHOT_METADATA_KEY)?;
+    serde_json::from_value(snapshot_value.clone()).ok()
+}
+
+fn bounded_snapshot_string(value: Option<&String>, max: usize) -> Option<String> {
+    let trimmed = value?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.chars().take(max).collect())
+}
+
+/// Copy the server-written private-reply source fields onto a hydrated preview.
+/// `redacted` forces view-once/deleted source text to stay hidden.
+fn enrich_private_reply_preview(
+    preview: &mut MessageReplyPreview,
+    snapshot: &QuotedMessageSnapshot,
+    redacted: bool,
+) {
+    if snapshot.private_reply != Some(true) {
+        return;
+    }
+    preview.private_reply = true;
+    preview.source_chat_id = snapshot.source_chat_id;
+    preview.source_chat_title = bounded_snapshot_string(snapshot.source_chat_title.as_ref(), 200);
+    preview.source_sender_id = bounded_snapshot_string(snapshot.source_sender_id.as_ref(), 256)
+        .or_else(|| bounded_snapshot_string(snapshot.sender_remote_id.as_ref(), 256));
+    preview.source_sender_name = bounded_snapshot_string(snapshot.source_sender_name.as_ref(), 200)
+        .or_else(|| bounded_snapshot_string(snapshot.sender_name.as_ref(), 200));
+    preview.source_message_id = snapshot
+        .source_message_id
+        .or(preview.source_message_id)
+        .or(preview.id);
+    preview.source_remote_id = bounded_snapshot_string(snapshot.source_remote_id.as_ref(), 256)
+        .or_else(|| bounded_snapshot_string(snapshot.remote_id.as_ref(), 256));
+    preview.source_kind = snapshot.source_kind.or(snapshot.kind);
+    preview.source_media_kind = if redacted {
+        None
+    } else {
+        snapshot.source_media_kind.or(snapshot.media_kind)
+    };
+    preview.source_view_once =
+        snapshot.source_view_once == Some(true) || snapshot.view_once == Some(true);
+    preview.source_deleted =
+        snapshot.source_deleted == Some(true) || snapshot.deleted == Some(true) || preview.deleted;
+    if !redacted {
+        preview.source_text_snapshot = snapshot
+            .source_text_snapshot
+            .as_deref()
+            .and_then(reply_text_snippet);
     }
 }
 
@@ -12739,9 +12860,7 @@ fn reply_preview_from_target(target: &Message, hidden: bool) -> MessageReplyPrev
 /// target row was never stored (older than imported history, or removed before
 /// this vault saw it). Applies the same redaction rules as stored targets.
 fn reply_preview_from_snapshot(raw_metadata: Option<&Value>) -> Option<MessageReplyPreview> {
-    let raw = raw_metadata?;
-    let snapshot_value = raw.get(QUOTED_SNAPSHOT_METADATA_KEY)?;
-    let snapshot: QuotedMessageSnapshot = serde_json::from_value(snapshot_value.clone()).ok()?;
+    let snapshot = quoted_snapshot_from_metadata(raw_metadata)?;
     let clean = |value: &Option<String>, max: usize| -> Option<String> {
         let trimmed = value.as_deref()?.trim();
         if trimmed.is_empty() {
@@ -12752,8 +12871,9 @@ fn reply_preview_from_snapshot(raw_metadata: Option<&Value>) -> Option<MessageRe
     let deleted = snapshot.deleted.unwrap_or(false);
     let view_once = snapshot.view_once.unwrap_or(false);
     let kind = snapshot.kind;
+    let private_reply = snapshot.private_reply == Some(true);
     if deleted {
-        return Some(MessageReplyPreview {
+        let mut preview = MessageReplyPreview {
             id: None,
             direction: None,
             sender_id: None,
@@ -12763,7 +12883,24 @@ fn reply_preview_from_snapshot(raw_metadata: Option<&Value>) -> Option<MessageRe
             media: None,
             deleted: true,
             created_at: None,
-        });
+            private_reply: false,
+            source_chat_id: None,
+            source_chat_title: None,
+            source_sender_id: None,
+            source_sender_name: None,
+            source_message_id: None,
+            source_remote_id: None,
+            source_kind: None,
+            source_text_snapshot: None,
+            source_media_kind: None,
+            source_view_once: false,
+            source_deleted: false,
+        };
+        if private_reply {
+            enrich_private_reply_preview(&mut preview, &snapshot, true);
+            preview.id = preview.source_message_id;
+        }
+        return Some(preview);
     }
     let text = if view_once {
         Some(view_once_reply_label(kind).to_owned())
@@ -12790,10 +12927,11 @@ fn reply_preview_from_snapshot(raw_metadata: Option<&Value>) -> Option<MessageRe
         && sender_id.is_none()
         && sender_name.is_none()
         && kind.is_none()
+        && !private_reply
     {
         return None;
     }
-    Some(MessageReplyPreview {
+    let mut preview = MessageReplyPreview {
         id: None,
         direction: None,
         sender_id,
@@ -12803,7 +12941,24 @@ fn reply_preview_from_snapshot(raw_metadata: Option<&Value>) -> Option<MessageRe
         media,
         deleted: false,
         created_at: None,
-    })
+        private_reply: false,
+        source_chat_id: None,
+        source_chat_title: None,
+        source_sender_id: None,
+        source_sender_name: None,
+        source_message_id: None,
+        source_remote_id: None,
+        source_kind: None,
+        source_text_snapshot: None,
+        source_media_kind: None,
+        source_view_once: false,
+        source_deleted: false,
+    };
+    if private_reply {
+        enrich_private_reply_preview(&mut preview, &snapshot, view_once);
+        preview.id = preview.source_message_id;
+    }
+    Some(preview)
 }
 
 /// Read the EXIF/container orientation of encoded image bytes without decoding
