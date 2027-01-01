@@ -1,3 +1,4 @@
+import { idlePairingState } from "../src/whatsapp/pairing.js";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 
@@ -28,6 +29,10 @@ function fakeSession(): WhatsAppSession {
   return {
     start: async () => {},
     stop: async () => {},
+    pairingState: () => idlePairingState(),
+    refreshPairing: async () => {
+      throw new Error("not used");
+    },
     status: () => ({
       state: "connected",
       connected: true,

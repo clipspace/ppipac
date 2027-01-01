@@ -2,6 +2,7 @@ import type { BridgeConfig } from "../config.js";
 import type { LoggerLike } from "../events.js";
 import type { ServerClient } from "../server-client.js";
 import type { BackfillReport } from "./media-backfill.js";
+import type { PairingState } from "./pairing.js";
 import type {
   BridgeEventPayload,
   DeleteRequest,
@@ -42,6 +43,8 @@ export interface AdapterCallbacks {
   onQr(data: QrEventData): void;
   /** A phone-number pairing code, when the start request asked for one. */
   onPairingCode(data: PairingCodeEventData): void;
+  /** Full pairing snapshot whenever the phase/code/expiry changes. */
+  onPairingState?(state: PairingState): void;
   onStatus(status: WhatsAppStatus): void;
   /** `eventId` lets deterministic events (history chunks) dedupe on retries. */
   onEvent(event: BridgeEventPayload, eventId?: string): void;
@@ -53,6 +56,11 @@ export interface StartSessionOptions {
   phoneNumber?: string;
   /** Explicit pairing request: replace existing linked credentials first. */
   replace?: boolean;
+}
+
+export interface RefreshPairingOptions {
+  /** New phone number for the same live pairing socket; defaults to the current one. */
+  phoneNumber?: string;
 }
 
 export interface SessionContext {
@@ -69,6 +77,13 @@ export interface WhatsAppSession {
   start(options?: StartSessionOptions): Promise<void>;
   stop(): Promise<void>;
   status(): WhatsAppStatus;
+  /** Current per-session pairing lifecycle snapshot (never logs the code). */
+  pairingState(): PairingState;
+  /**
+   * Ask the live pairing socket for a new code without dropping the socket or
+   * starting a new session. Throws when no pairing socket is available.
+   */
+  refreshPairing(options?: RefreshPairingOptions): Promise<PairingState>;
   send(request: SendRequest): Promise<SendResult>;
   edit(request: EditRequest): Promise<void>;
   delete(request: DeleteRequest): Promise<void>;

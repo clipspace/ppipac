@@ -27,6 +27,10 @@ server over loopback HTTP and is never exposed to browsers.
 | POST | `/sessions/:userId/start` | Start/resume Baileys (`{event_url, internal_base_url}`) |
 | POST | `/sessions/:userId/stop` | Stop the socket, keep credentials |
 | GET | `/sessions/:userId/status` | Connection status (or `disconnected`) |
+| GET | `/sessions/:userId/pairing` | Current pairing snapshot (`phase`, `code`, `phone_number`, `issued_at`, `expires_at`, `last_error`, `last_error_code`, `can_refresh`, `updated_at`) |
+| POST | `/sessions/:userId/pairing/refresh` | Explicitly regenerate the code on the live pairing socket (`{phone_number?}`, no reconnect) |
+| POST | `/sessions/:userId/pairing/replay` | Re-emit the current `pairing_code`/`qr` event without touching the socket |
+| POST | `/sessions/:userId/pairing/abandon` | Stop an unfinished pairing socket and clear pairing state |
 | POST | `/sessions/:userId/send` | Send text, media (incl. voice note), or a native poll |
 | POST | `/sessions/:userId/messages/edit` | Edit an outgoing message |
 | POST | `/sessions/:userId/messages/delete` | Delete an outgoing message |
@@ -101,6 +105,46 @@ the fresh credentials), not as a failed pairing, and keeps a QR-paired identity:
 only the code flow sets `creds.registered`, so `creds.account` marks a completed
 pairing when deciding whether a stored `me` is a leftover.
 
+### Pairing code lifecycle and recovery
+
+The pairing code TTL is `PAIRING_CODE_TTL_MS` (60 s), but the socket that
+carries it stays open for Baileys' wider QR-ref window (~160 s). The bridge
+never tears down the socket or wipes credentials just because a UI refresh
+request arrives while the current code is valid:
+
+- `POST /sessions/:userId/start` with the same `phone_number` is idempotent
+  while the current code is `code_ready` (or the handshake/code request is in
+  flight): the socket and code stay put and the current `pairing_code` event is
+  replayed to `event_url`. Calling `start` again without `phone_number` and
+  without `replace:true` behaves the same.
+- `POST /sessions/:userId/pairing/refresh` (or `SessionManager.refreshPairing`)
+  asks the live socket for a new code (`requestPairingCode` on the same
+  connection) and emits a fresh `pairing_code` event. A UI auto-refresh should
+  call this only after the `expires_at` countdown elapses; it must not use
+  `start` with a new socket.
+- When the code's minute elapses, the snapshot moves to `phase:"expired"`,
+  `code:null`, `last_error_code:"pairing_expired"` while the same live socket
+  can still be refreshed. Socket timeout/`401` still wipes unregistered
+  credentials and ends in `phase:"failed"` with `pairing_expired`.
+- `GET /sessions/:userId/pairing` returns the per-user snapshot (idle for an
+  unknown user) so a reconnecting/suspended client or WebSocket subscribe can
+  recover the live code and `expires_at`. `POST /sessions/:userId/pairing/replay`
+  re-emits the current `pairing_code` or `qr` event to the event sink through
+  the normal `whatsapp.pairing_code` / `whatsapp.qr` broadcast; no new event
+  kinds are introduced. In-process callers can also use
+  `SessionManager.getPairingState(userId)`, `subscribePairing(userId, listener)`
+  (immediate snapshot + updates), `replayPairing(userId)`,
+  `refreshPairing(userId, {phoneNumber?})`, and `abandonPairing(userId)`.
+- `POST /sessions/:userId/pairing/abandon` stops an unfinished pairing socket
+  and removes the session entry/state. A connected or reconnecting account is
+  left untouched (unlink has its own route). Plain `/sessions/:userId/stop`
+  also clears pairing state while keeping credentials.
+- Pairing state, timers, subscribers and events are keyed per user; refreshing,
+  abandoning or stopping one user never touches another user's socket/code.
+
+`start` with `replace:true` for a registered account, `stop` and `logout`
+remain the explicit unlink/re-pair paths: only those wipe stored credentials.
+
 ## Companion identity: web vs Android (view-once) and re-pairing
 
 Since WhatsApp's November 2026 update, **web-class companions no longer receive
@@ -126,15 +170,17 @@ open upstream reports of pairing/login failures (#3010, #3210), and WhatsApp
 Business accounts reject the Android identity ("You can only link to another
 WhatsApp Business app", #2782). Do **not** switch a working Business session.
 
-Implementation (`src/whatsapp/browser.ts`): the Android tuple exposes indexed
-`[deviceName, "Android", androidVersion]` so Baileys sends
-`UserAgent.Platform.ANDROID`, omits `webInfo`, and registers
-`DeviceProps.PlatformType=ANDROID_PHONE` with `DeviceProps.os=deviceName`
-(WhatsApp displays it as `Android (<deviceName>)` in Linked devices, default
-`Android (ppipac)`), while iterating as the Ubuntu/Chrome tuple so
-`companion_platform_id` stays Chrome (1) instead of the rejected
-`OTHER_WEB_CLIENT` (9). The same tuple is used for both QR and phone-number
-pairing because both share the socket config.
+Implementation (`src/whatsapp/browser.ts`): the Android tuple is a plain
+consistent `[deviceName, "Android", androidVersion]` array for both indexed
+and destructuring access. Baileys sends `UserAgent.Platform.ANDROID`, omits
+`webInfo`, and registers `DeviceProps.PlatformType=ANDROID_PHONE` with
+`DeviceProps.os=deviceName` (default `Android (ppipac)`). The service-local
+patch `patches/baileys+7.2.3.patch` (applied idempotently by the workspace
+`postinstall` via `scripts/apply-baileys-patch.mjs`) keeps the pairing-code
+`companion_platform_id` at Chrome (1), the browser id WhatsApp's pairing-code
+validator accepts instead of `OTHER_WEB_CLIENT` (9), while sending
+`companion_platform_display="Android (<deviceName>)"`. QR data keeps the
+existing Android tuple companion index mapping (`OTHER_WEB_CLIENT`, 9).
 
 **Pairing identity and device name are fixed at pairing time.** Changing
 `WA_BROWSER` or `WA_DEVICE_NAME` does not migrate an already-linked device, and
@@ -164,8 +210,13 @@ and paired again. To move an existing account to Android with the new label:
 
 Caveats: this is an upstream experimental identity that Facebook/WhatsApp can
 stop accepting at any time; a failed Android link may leave the account
-unlinked until it is paired again as `web`. The bridge keeps the view-once stub
-placeholder as a fallback whenever media is still withheld.
+unlinked until it is paired again as `web`. WhatsApp's pairing-code validator
+may also reject a non-canonical `companion_platform_display` such as
+`Android (ppipac)` with `400 bad-request`; the bridge surfaces that refusal as
+`last_error` / `last_error_code` instead of handing out a dead code, and
+`WA_BROWSER=web` remains the working fallback. Existing sessions keep their old
+identity (and Chrome label) until a fresh unlink and re-pair. The bridge keeps
+the view-once stub placeholder as a fallback whenever media is still withheld.
 
 ## URL allowlist
 

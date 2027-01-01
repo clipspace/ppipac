@@ -29,22 +29,20 @@ export function isValidDeviceName(value: string): boolean {
 /**
  * Build the browser tuple handed to `makeWASocket`.
  *
- * For Android we cannot use plain `Browsers.android(version)`: Baileys derives
- * `companion_platform_id` by destructuring the tuple and mapping the browser
- * name (`lib/Utils/companion-reg-client-utils.js`). `"Android"` is not in the
- * web-client map, so it becomes `OTHER_WEB_CLIENT` (9), which WhatsApp rejects
- * for pairing codes with `bad-request` (Baileys #3210) and which Business
- * accounts reject outright (#2782). Indexed access is what
- * `validate-connection.js` reads to pick the Android user agent and
- * `DeviceProps.PlatformType.ANDROID_PHONE`; iteration is what the pairing
- * helpers destructure. Yielding the Chrome tuple on iteration keeps the
- * companion platform id at Chrome (1) while registration still claims Android.
+ * The tuple is a plain `[os, browserName, version]` array shared by indexed
+ * access and iteration:
+ * - `validate-connection.js` indexes it: `browser[1]` containing "Android"
+ *   selects the Android user agent, omits `webInfo`, and registers
+ *   `DeviceProps.PlatformType.ANDROID_PHONE` with `DeviceProps.os=browser[0]`.
+ * - `companion-reg-client-utils.js` destructures it for the pairing hello and
+ *   QR data. For `[deviceName, "Android", androidVersion]`,
+ *   `getPairingCodePlatform` presents `Android (<deviceName>)`; the service
+ *   patch (`patches/baileys+7.2.3.patch`) keeps `companion_platform_id` at
+ *   Chrome (1), the id WhatsApp's pairing-code validator accepts, while QR
+ *   data keeps the existing companion index mapping (`OTHER_WEB_CLIENT`, 9).
  *
- * For Android pairing, index 0 is also what Baileys writes to
- * `DeviceProps.os` and what WhatsApp renders as the linked-device label:
- * `["13", "Android", ""]` shows up as "Android (13)", while the default
- * `[deviceName, "Android", androidVersion]` shows up as "Android (ppipac)".
- * Keep index 1 containing `"Android"` or the companion falls back to web.
+ * `deviceName` is what WhatsApp shows as the linked-device label
+ * (`Android (ppipac)` by default); `androidVersion` stays in the version slot.
  */
 export function whatsAppBrowserTuple(
   browser: WhatsAppBrowser,
@@ -52,15 +50,7 @@ export function whatsAppBrowserTuple(
   deviceName: string = DEFAULT_DEVICE_NAME,
 ): [string, string, string] {
   if (browser === "web") return Browsers.ubuntu("Chrome");
-  const companion = Browsers.ubuntu("Chrome");
-  const tuple: [string, string, string] = [deviceName, "Android", androidVersion];
-  Object.defineProperty(tuple, Symbol.iterator, {
-    configurable: true,
-    // Non-enumerable so JSON logging still prints the real indexed tuple.
-    enumerable: false,
-    value: () => companion[Symbol.iterator](),
-  });
-  return tuple;
+  return [deviceName, "Android", androidVersion];
 }
 
 /** `creds.platform` from a pair-success node is `smba`/`smbi` for Business. */

@@ -102,7 +102,12 @@ function context(
     warnings?: Array<Record<string, unknown>>;
     infos?: Array<Record<string, unknown>>;
     onQr?: (qr: { qr: string; expires_at: string }) => void;
-    onPairingCode?: (code: { code: string; phone_number: string }) => void;
+    onPairingCode?: (code: {
+      code: string;
+      phone_number: string;
+      expires_at: string;
+      issued_at?: string;
+    }) => void;
     logger?: LoggerLike;
   } = {},
 ): SessionContext {
@@ -236,40 +241,38 @@ describe("WhatsApp browser tuple", () => {
     expect(whatsAppBrowserTuple("web")).toEqual(Browsers.ubuntu("Chrome"));
   });
 
-  it("announces Android identity while registering companion_platform_id Chrome", () => {
+  it("is a plain consistent Android tuple for indexing and pairing helpers", () => {
     const browser = whatsAppBrowserTuple("android", "14");
     // Indexed access is what validate-connection reads. Index 0 becomes
-    // DeviceProps.os and the linked-device display name.
-    expect(browser[0]).toBe("ppipac");
-    expect(browser[1]).toBe("Android");
-    expect(browser[2]).toBe("14");
+    // DeviceProps.os, index 1 selects ANDROID_PHONE/Android UA.
+    expect(browser).toEqual(["ppipac", "Android", "14"]);
     expect(Array.isArray(browser)).toBe(true);
-    // Iteration/destructuring is what the pairing helpers read.
-    expect([...browser]).toEqual(Browsers.ubuntu("Chrome"));
-    // Pairing-code helpers destructure (iteration), so the wire request keeps
-    // the validated Chrome (Ubuntu) identity; WhatsApp shows Android (ppipac)
-    // from DeviceProps.os/platformType in the registration payload instead.
+    expect([...browser]).toEqual(["ppipac", "Android", "14"]);
+    expect(typeof browser[Symbol.iterator]).toBe("function");
+    // The patched pairing helper keeps the accepted Chrome platform id (1)
+    // while presenting the Android linked-device label from this tuple.
     expect(getPairingCodePlatform(browser)).toEqual({
       id: "1",
-      display: "Chrome (Ubuntu)",
+      display: "Android (ppipac)",
     });
+    // QR data keeps the existing companion mapping for the Android tuple
+    // (OTHER_WEB_CLIENT = 9) instead of the old Chrome iterator id.
     expect(
       buildPairingQRData("ref", "noise", "identity", "adv", browser),
-    ).toMatch(/,1$/);
+    ).toBe("https://wa.me/settings/linked_devices#ref,noise,identity,adv,9");
   });
 
-  it("uses a custom linked-device name without changing Android classification", () => {
+  it("uses a custom linked-device name in both indexed and pairing payloads", () => {
     const browser = whatsAppBrowserTuple("android", "13", "My Phone");
-    expect(browser[0]).toBe("My Phone");
-    expect(browser[1]).toBe("Android");
-    expect([...browser]).toEqual(Browsers.ubuntu("Chrome"));
+    expect(browser).toEqual(["My Phone", "Android", "13"]);
+    expect([...browser]).toEqual(["My Phone", "Android", "13"]);
     expect(getPairingCodePlatform(browser)).toEqual({
       id: "1",
-      display: "Chrome (Ubuntu)",
+      display: "Android (My Phone)",
     });
     expect(
       buildPairingQRData("ref", "noise", "identity", "adv", browser),
-    ).toMatch(/,1$/);
+    ).toMatch(/,9$/);
     const registration = generateRegistrationNode(
       {
         registrationId: 1,
@@ -292,6 +295,18 @@ describe("WhatsApp browser tuple", () => {
     expect(deviceProps.platformType).toBe(
       proto.DeviceProps.PlatformType.ANDROID_PHONE,
     );
+  });
+
+  it("keeps web pairing helper payload unchanged even with custom names ignored", () => {
+    const browser = whatsAppBrowserTuple("web", "14", "ignored");
+    expect(browser).toEqual(Browsers.ubuntu("Chrome"));
+    expect(getPairingCodePlatform(browser)).toEqual({
+      id: "1",
+      display: "Chrome (Ubuntu)",
+    });
+    expect(
+      buildPairingQRData("ref", "noise", "identity", "adv", browser),
+    ).toMatch(/,1$/);
   });
 
   it("produces an Android login/registration payload with no webInfo", () => {
@@ -371,8 +386,15 @@ describe("socket and pairing flow browser selection", () => {
     try {
       await session.start({ phoneNumber: "+420 777 000 000" });
       const browser = state.config?.browser as unknown as string[];
-      expect(browser[0]).toBe("ppipac");
-      expect(browser[1]).toBe("Android");
+      expect(browser).toEqual(["ppipac", "Android", "13"]);
+      expect([...browser]).toEqual(["ppipac", "Android", "13"]);
+      expect(getPairingCodePlatform(browser as never)).toEqual({
+        id: "1",
+        display: "Android (ppipac)",
+      });
+      expect(
+        buildPairingQRData("ref", "noise", "identity", "adv", browser as never),
+      ).toMatch(/,9$/);
       const update = state.handlers.get("connection.update");
       if (update === undefined) throw new Error("connection.update not wired");
       update({ qr: "pairing-qr-ref" });
@@ -395,6 +417,88 @@ describe("socket and pairing flow browser selection", () => {
     }
   });
 
+  it("refreshes the pairing code on the live socket without restarting", async () => {
+    state.config = undefined;
+    state.handlers.clear();
+    const codes: Array<{ code: string; expires_at: string; issued_at?: string }> = [];
+    const session = new BaileysWhatsAppAdapter().createSession(
+      context(testConfig({ whatsappBrowser: "android" }), {
+        onPairingCode: (code) => codes.push(code),
+      }),
+    );
+    try {
+      await session.start({ phoneNumber: "+420 777 000 000" });
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("socket not created");
+      socket.requestPairingCode
+        .mockReset()
+        .mockResolvedValueOnce("ABCDEFGH")
+        .mockResolvedValueOnce("WXYZ2345");
+      const update = state.handlers.get("connection.update");
+      if (update === undefined) throw new Error("connection.update not wired");
+      update({ qr: "pairing-qr-ref" });
+      await waitFor(() => codes.length === 1);
+      const firstExpiry = codes[0]?.expires_at;
+      expect(session.pairingState()).toMatchObject({
+        phase: "code_ready",
+        code: "ABCDEFGH",
+        phone_number: "+420777000000",
+        can_refresh: true,
+      });
+      const refreshed = await session.refreshPairing();
+      expect(refreshed).toMatchObject({
+        phase: "code_ready",
+        code: "WXYZ2345",
+        phone_number: "+420777000000",
+        can_refresh: true,
+      });
+      expect(socket.requestPairingCode).toHaveBeenCalledTimes(2);
+      expect(socket.end).not.toHaveBeenCalled();
+      expect(codes).toHaveLength(2);
+      expect(codes[1]?.code).toBe("WXYZ2345");
+      expect(Date.parse(codes[1]?.expires_at ?? "")).toBeGreaterThanOrEqual(
+        Date.parse(firstExpiry ?? ""),
+      );
+    } finally {
+      await session.stop();
+    }
+  });
+
+  it("keeps the current code and reports the error when live refresh is refused", async () => {
+    state.config = undefined;
+    state.handlers.clear();
+    const codes: Array<{ code: string; expires_at: string }> = [];
+    const session = new BaileysWhatsAppAdapter().createSession(
+      context(testConfig({ whatsappBrowser: "android" }), {
+        onPairingCode: (code) => codes.push(code),
+      }),
+    );
+    try {
+      await session.start({ phoneNumber: "+420 777 000 000" });
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("socket not created");
+      socket.requestPairingCode
+        .mockReset()
+        .mockResolvedValueOnce("ABCDEFGH")
+        .mockRejectedValueOnce({ output: { statusCode: 429 } });
+      const update = state.handlers.get("connection.update");
+      if (update === undefined) throw new Error("connection.update not wired");
+      update({ qr: "pairing-qr-ref" });
+      await waitFor(() => codes.length === 1);
+      const refreshed = await session.refreshPairing();
+      expect(refreshed).toMatchObject({
+        phase: "code_ready",
+        code: "ABCDEFGH",
+        last_error_code: "pairing_rate_limited",
+      });
+      expect(socket.end).not.toHaveBeenCalled();
+      expect(session.status().last_error_code).toBe("pairing_rate_limited");
+      expect(session.status().state).toBe("pairing");
+    } finally {
+      await session.stop();
+    }
+  });
+
   it("creates the Android socket with a custom device name for new pairings", async () => {
     state.config = undefined;
     state.handlers.clear();
@@ -412,15 +516,56 @@ describe("socket and pairing flow browser selection", () => {
     try {
       await session.start();
       const browser = state.config?.browser as unknown as string[];
-      expect(browser[0]).toBe("ppipac test");
-      expect(browser[1]).toBe("Android");
-      expect(browser[2]).toBe("14");
-      expect([...(state.config?.browser as unknown as string[])]).toEqual(
-        Browsers.ubuntu("Chrome"),
-      );
+      expect(browser).toEqual(["ppipac test", "Android", "14"]);
+      expect([...(state.config?.browser as unknown as string[])]).toEqual([
+        "ppipac test",
+        "Android",
+        "14",
+      ]);
+      expect(getPairingCodePlatform(browser as never)).toEqual({
+        id: "1",
+        display: "Android (ppipac test)",
+      });
       expect(
         warnings.some((warning) => warning["deviceName"] === "ppipac test"),
       ).toBe(true);
+    } finally {
+      await session.stop();
+    }
+  });
+
+  it("keeps the same plain Android identity and clears pairing state across stop/start", async () => {
+    state.config = undefined;
+    state.handlers.clear();
+    const session = new BaileysWhatsAppAdapter().createSession(
+      context(
+        testConfig({
+          whatsappBrowser: "android",
+          whatsappAndroidVersion: "14",
+          whatsappDeviceName: "My Phone",
+        }),
+      ),
+    );
+    try {
+      await session.start({ phoneNumber: "+420 777 000 000" });
+      const firstBrowser = state.config?.browser as unknown as string[];
+      expect(firstBrowser).toEqual(["My Phone", "Android", "14"]);
+      expect(session.pairingState().phase).toBe("handshake");
+      await session.stop();
+      expect(session.pairingState()).toMatchObject({
+        phase: "idle",
+        code: null,
+        phone_number: null,
+        expires_at: null,
+      });
+      await session.start();
+      const restartedBrowser = state.config?.browser as unknown as string[];
+      expect(restartedBrowser).toEqual(["My Phone", "Android", "14"]);
+      expect([...restartedBrowser]).toEqual(["My Phone", "Android", "14"]);
+      expect(getPairingCodePlatform(restartedBrowser as never)).toEqual({
+        id: "1",
+        display: "Android (My Phone)",
+      });
     } finally {
       await session.stop();
     }

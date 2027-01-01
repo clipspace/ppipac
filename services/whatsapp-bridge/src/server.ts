@@ -207,6 +207,49 @@ export function buildServer(
     },
   );
 
+  // Pairing lifecycle: snapshot for WS/REST replay, explicit refresh on the
+  // live socket, event replay without reconnect, and abandon (stop the
+  // unfinished pairing socket without touching a linked account).
+  app.get<{ Params: SessionParams }>(
+    "/sessions/:userId/pairing",
+    async (request) => {
+      const userId = requireUuid(request.params.userId, "userId");
+      return manager.getPairingState(userId);
+    },
+  );
+
+  app.post<{ Params: SessionParams }>(
+    "/sessions/:userId/pairing/refresh",
+    async (request) => {
+      const userId = requireUuid(request.params.userId, "userId");
+      const body = parsePairingRefreshRequest(request.body);
+      const state = await manager.refreshPairing(userId, body);
+      request.log.info(
+        { userId, phase: state.phase, can_refresh: state.can_refresh },
+        "pairing refresh",
+      );
+      return state;
+    },
+  );
+
+  app.post<{ Params: SessionParams }>(
+    "/sessions/:userId/pairing/replay",
+    async (request) => {
+      const userId = requireUuid(request.params.userId, "userId");
+      return manager.replayPairing(userId);
+    },
+  );
+
+  app.post<{ Params: SessionParams }>(
+    "/sessions/:userId/pairing/abandon",
+    async (request) => {
+      const userId = requireUuid(request.params.userId, "userId");
+      const state = await manager.abandonPairing(userId);
+      request.log.info({ userId, phase: state.phase }, "pairing abandon");
+      return state;
+    },
+  );
+
   app.post<{ Params: SessionParams }>(
     "/sessions/:userId/send",
     async (request) => {
@@ -542,6 +585,22 @@ export function buildServer(
 /* ------------------------------------------------------------------------- */
 /* Request parsing                                                           */
 /* ------------------------------------------------------------------------- */
+
+function parsePairingRefreshRequest(
+  body: unknown,
+): { phoneNumber?: string } {
+  if (body === undefined || body === null) return {};
+  const record = requireRecord(body);
+  const rawPhone = optionalString(record, "phone_number", 32);
+  if (rawPhone === null) return {};
+  const phone = rawPhone.replace(/\D/g, "");
+  if (phone.length < 8 || phone.length > 15) {
+    throw new BadRequestError(
+      "phone_number must be a full international number, digits only",
+    );
+  }
+  return { phoneNumber: phone };
+}
 
 function parseStartRequest(
   body: unknown,

@@ -1,0 +1,17 @@
+diff --git a/lib/Utils/companion-reg-client-utils.js b/lib/Utils/companion-reg-client-utils.js
+--- a/lib/Utils/companion-reg-client-utils.js
++++ b/lib/Utils/companion-reg-client-utils.js
+@@ -37,9 +37,11 @@
+  */
+ export const getPairingCodePlatform = (browser) => {
+     const [os, browserName] = browser;
+-    // [name, 'Android', ''] is the Android companion, not a web browser
++    // [name, 'Android', ''] is the Android companion, not a web browser.
++    // WhatsApp rejects OTHER_WEB_CLIENT (9) in the pairing-code hello; keep the
++    // accepted Chrome platform id (1) while presenting the Android label.
+     if (browserName.toLowerCase().includes('android')) {
+-        return { id: getCompanionPlatformId(browser), display: `${browserName} (${os})` };
++        return { id: CompanionWebClientType.CHROME.toString(), display: `${browserName} (${os})` };
+     }
+     const name = browserName === 'Desktop' || Object.keys(BROWSER_TO_COMPANION_WEB_CLIENT).includes(browserName)
+         ? browserName

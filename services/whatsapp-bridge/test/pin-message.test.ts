@@ -1,3 +1,4 @@
+import { idlePairingState } from "../src/whatsapp/pairing.js";
 import { describe, expect, it, vi } from "vitest";
 
 import { ForbiddenError, UnauthorizedError } from "../src/errors.js";
@@ -320,6 +321,10 @@ function fakeSession(seen: PinRequest[]): WhatsAppSession {
   return {
     start: async () => {},
     stop: async () => {},
+    pairingState: () => idlePairingState(),
+    refreshPairing: async () => {
+      throw new Error("not used");
+    },
     status: () => ({
       state: "connected",
       connected: true,

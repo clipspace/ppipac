@@ -105,6 +105,7 @@ import type {
 } from "../types.js";
 import type {
   AdapterCallbacks,
+  RefreshPairingOptions,
   SessionContext,
   StartSessionOptions,
   WhatsAppAdapter,
@@ -131,9 +132,14 @@ import {
 import { muteEndTimestamp, planMute } from "./mute.js";
 import {
   PAIRING_CODE_TTL_MS,
+  digitsOnlyPhone,
+  effectivePairingState,
+  idlePairingState,
   pairingCloseOutcome,
+  pairingCodeExpired,
   pairingHandshakeTimeout,
   pairingRequestFailure,
+  type PairingState,
 } from "./pairing.js";
 import {
   PROFILE_PICTURE_TIMEOUT_MS,
@@ -637,6 +643,8 @@ class BaileysSession implements WhatsAppSession {
   private pairingPhone: string | null = null;
   private pairingRequested = false;
   private pairingTimer: ReturnType<typeof setTimeout> | null = null;
+  private pairingExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+  private pairingStateValue: PairingState = idlePairingState();
   private disposed = false;
   private dirty = false;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -664,9 +672,114 @@ class BaileysSession implements WhatsAppSession {
     return { ...this.statusValue };
   }
 
+  pairingState(): PairingState {
+    return effectivePairingState({ ...this.pairingStateValue });
+  }
+
+  private isRegisteredCreds(): boolean {
+    return (
+      this.authState?.creds.registered === true ||
+      this.authState?.creds.account !== undefined
+    );
+  }
+
+  private canRefreshPairing(): boolean {
+    const phone =
+      digitsOnlyPhone(this.pairingPhone) ??
+      digitsOnlyPhone(this.pairingStateValue.phone_number);
+    return this.sock !== null && !this.isRegisteredCreds() && phone !== null;
+  }
+
+  private updatePairingState(next: PairingState): void {
+    this.pairingStateValue = { ...next };
+    try {
+      this.context.callbacks.onPairingState?.({ ...next });
+    } catch (error) {
+      this.logger.debug(
+        { error: safeErrorMessage(error) },
+        "failed to emit pairing state",
+      );
+    }
+  }
+
+  private clearPairingExpiryTimer(): void {
+    if (this.pairingExpiryTimer === null) return;
+    clearTimeout(this.pairingExpiryTimer);
+    this.pairingExpiryTimer = null;
+  }
+
+  private schedulePairingExpiry(expiresAt: string): void {
+    this.clearPairingExpiryTimer();
+    const expiresMs = Date.parse(expiresAt);
+    const delayMs = Number.isFinite(expiresMs)
+      ? Math.max(0, expiresMs - Date.now())
+      : PAIRING_CODE_TTL_MS;
+    const timer = setTimeout(() => {
+      if (this.pairingExpiryTimer === timer) this.pairingExpiryTimer = null;
+      const current = this.pairingStateValue;
+      if (current.phase !== "code_ready" || current.expires_at !== expiresAt) {
+        return;
+      }
+      const failure = pairingCodeExpired();
+      this.updatePairingState({
+        ...current,
+        phase: "expired",
+        code: null,
+        last_error: failure.message,
+        last_error_code: failure.code,
+        can_refresh: this.canRefreshPairing(),
+        updated_at: nowRfc3339(),
+      });
+      if (!this.manualStop && this.sock !== null) {
+        this.setStatus({
+          state: "pairing",
+          last_error: failure.message,
+          last_error_code: failure.code,
+        });
+      }
+    }, delayMs);
+    timer.unref?.();
+    this.pairingExpiryTimer = timer;
+  }
+
+  async refreshPairing(
+    options: RefreshPairingOptions = {},
+  ): Promise<PairingState> {
+    if (this.sock === null) {
+      throw new BridgeUnavailableError(
+        "WhatsApp pairing socket is not active",
+        503,
+      );
+    }
+    if (this.isRegisteredCreds()) {
+      throw new BadRequestError(
+        "This WhatsApp account is already linked. Unlink it or request replacement pairing to link a new phone.",
+      );
+    }
+    const phone =
+      digitsOnlyPhone(options.phoneNumber) ??
+      digitsOnlyPhone(this.pairingPhone) ??
+      digitsOnlyPhone(this.pairingStateValue.phone_number);
+    if (phone === null) {
+      throw new BadRequestError(
+        "no phone number is waiting for a pairing code",
+      );
+    }
+    this.pairingPhone = phone;
+    this.pairingRequested = true;
+    this.clearPairingTimer();
+    await this.issuePairingCode(phone, true);
+    return this.pairingState();
+  }
+
   async start(options: StartSessionOptions = {}): Promise<void> {
     if (this.sock !== null) return;
     this.manualStop = false;
+    this.clearPairingTimer();
+    this.clearPairingExpiryTimer();
+    this.pairingPhone = null;
+    this.pairingRequested = false;
+    this.updatePairingState(idlePairingState());
     let auth = await this.ensureAuthState();
     if (this.sock !== null) return;
 
@@ -719,8 +832,9 @@ class BaileysSession implements WhatsAppSession {
       printQRInTerminal: false,
       // Companion identity: Web Chrome by default; the experimental Android
       // companion (`WA_BROWSER=android`) is the only identity that still
-      // receives view-once media. Built in `whatsapp/browser.ts`, which also
-      // keeps `companion_platform_id` on Chrome (1) so pairing is accepted.
+      // receives view-once media. Built in `whatsapp/browser.ts`; the service
+      // Baileys patch keeps pairing-code `companion_platform_id` at Chrome (1)
+      // while presenting the Android (`WA_DEVICE_NAME`) display label.
       browser,
       syncFullHistory: true,
       markOnlineOnConnect: false,
@@ -796,13 +910,38 @@ class BaileysSession implements WhatsAppSession {
     this.pairingRequested = false;
     if (this.pairingPhone === "") this.pairingPhone = null;
 
+    if (this.pairingPhone !== null) {
+      this.updatePairingState({
+        ...idlePairingState(),
+        phase: "handshake",
+        phone_number:
+          toE164(this.pairingPhone) ?? this.pairingPhone,
+        can_refresh: false,
+      });
+    } else if (!registered) {
+      this.updatePairingState({
+        ...idlePairingState(),
+        phase: "handshake",
+        can_refresh: false,
+      });
+    }
+
     // If the handshake never reaches the QR stage, say so instead of leaving
     // the screen on "Preparing code…" forever.
     if (this.pairingPhone !== null) {
+      const phone = this.pairingPhone;
       this.pairingTimer = setTimeout(() => {
         this.pairingTimer = null;
         if (this.sock !== sock || this.pairingRequested) return;
         const failure = pairingHandshakeTimeout();
+        this.updatePairingState({
+          ...idlePairingState(),
+          phase: "failed",
+          phone_number: toE164(phone) ?? phone,
+          last_error: failure.message,
+          last_error_code: failure.code,
+          can_refresh: this.canRefreshPairing(),
+        });
         this.setStatus({
           state: "pairing",
           last_error: failure.message,
@@ -1098,6 +1237,7 @@ class BaileysSession implements WhatsAppSession {
     this.backfillAborted = true;
     this.stopPendingMediaRetry();
     this.clearPairingTimer();
+    this.clearPairingExpiryTimer();
     if (this.appStateRecoveryTimer !== null) {
       clearTimeout(this.appStateRecoveryTimer);
       this.appStateRecoveryTimer = null;
@@ -1116,6 +1256,8 @@ class BaileysSession implements WhatsAppSession {
         );
       }
     }
+    this.resetUnpairedIdentity();
+    this.updatePairingState(idlePairingState());
     await this.flushCreds();
     await this.flushPollStateFile();
     this.setStatus({ state: "disconnected", last_error: null });
@@ -1124,6 +1266,10 @@ class BaileysSession implements WhatsAppSession {
   async logout(): Promise<void> {
     this.manualStop = true;
     this.disposed = true;
+    this.clearPairingTimer();
+    this.clearPairingExpiryTimer();
+    this.pairingPhone = null;
+    this.pairingRequested = false;
     this.stopPendingMediaRetry();
     this.pendingAppStateRecovery.clear();
     if (this.appStateRecoveryTimer !== null) {
@@ -1158,6 +1304,7 @@ class BaileysSession implements WhatsAppSession {
         }
       }
     }
+    this.updatePairingState(idlePairingState());
     await this.pollStateStore()?.clear();
     this.pollFileStore = null;
     this.pollStateKey = null;
@@ -2566,7 +2713,14 @@ class BaileysSession implements WhatsAppSession {
         // QR refs rotate every ~20 s, so only the first one starts the request.
         if (!this.pairingRequested) {
           this.pairingRequested = true;
-          void this.requestPairingCode(this.pairingPhone).catch((error) =>
+          const phone = this.pairingPhone;
+          this.updatePairingState({
+            ...idlePairingState(),
+            phase: "code_pending",
+            phone_number: toE164(phone) ?? phone,
+            can_refresh: false,
+          });
+          void this.requestPairingCode(phone).catch((error) =>
             this.logHandlerError("requestPairingCode", error),
           );
         }
@@ -2577,13 +2731,17 @@ class BaileysSession implements WhatsAppSession {
         qr: update.qr,
         expires_at: new Date(Date.now() + QR_TTL_MS).toISOString(),
       };
+      this.updatePairingState({
+        ...idlePairingState(),
+        phase: "qr_ready",
+        expires_at: qr.expires_at,
+        can_refresh: false,
+      });
       this.context.callbacks.onQr(qr);
     }
 
     if (update.connection === "connecting") {
-      const registered =
-        this.authState?.creds.registered === true ||
-        this.authState?.creds.account !== undefined;
+      const registered = this.isRegisteredCreds();
       if (
         registered &&
         this.statusValue.state !== "connected" &&
@@ -2596,7 +2754,10 @@ class BaileysSession implements WhatsAppSession {
     if (update.connection === "open") {
       if (sock !== this.sock) return;
       this.clearPairingTimer();
+      this.clearPairingExpiryTimer();
       this.pairingPhone = null;
+      this.pairingRequested = false;
+      this.updatePairingState(idlePairingState());
       const phone = toE164(this.sock?.user?.id);
       this.setStatus({
         state: "connected",
@@ -2622,12 +2783,12 @@ class BaileysSession implements WhatsAppSession {
     if (update.connection === "close") {
       if (sock !== this.sock) return;
       this.clearPairingTimer();
+      this.clearPairingExpiryTimer();
       // Capture before the resets below: whether this socket was asking for a
       // phone number decides what the close means (`pairingCloseOutcome`).
       const phoneAttempt = this.pairingPhone !== null || this.pairingRequested;
-      const registered =
-        this.authState?.creds.registered === true ||
-        this.authState?.creds.account !== undefined;
+      const previousPairing = this.pairingStateValue;
+      const registered = this.isRegisteredCreds();
       this.pairingPhone = null;
       this.pairingRequested = false;
       // A code only exists for the socket that asked for it; a reopened socket
@@ -2655,6 +2816,22 @@ class BaileysSession implements WhatsAppSession {
       this.markPollTalliesPartial();
       if (this.manualStop) return;
       if (outcome.wipe) await this.wipeCreds();
+      const keptErrorCode =
+        outcome.stop && outcome.failure === null
+          ? previousPairing.last_error_code
+          : (outcome.failure?.code ?? null);
+      const keptError =
+        outcome.stop && outcome.failure === null
+          ? (previousPairing.last_error ?? this.statusValue.last_error)
+          : (outcome.failure?.message ?? null);
+      this.updatePairingState({
+        ...idlePairingState(),
+        phase: outcome.stop ? "failed" : "idle",
+        phone_number: phoneAttempt ? previousPairing.phone_number : null,
+        last_error: outcome.quiet ? null : keptError,
+        last_error_code: outcome.quiet ? null : keptErrorCode,
+        can_refresh: false,
+      });
       // Terminal outcomes surface as `error`; a retryable linked-account drop
       // is `reconnecting` (never a false `disconnected`); an unregistered
       // non-terminal drop stays in the pairing flow until its retry starts.
@@ -2692,18 +2869,34 @@ class BaileysSession implements WhatsAppSession {
    * code that was never registered.
    */
   private async requestPairingCode(phone: string): Promise<void> {
+    await this.issuePairingCode(phone, false);
+  }
+
+  private async issuePairingCode(
+    phone: string,
+    refresh: boolean,
+  ): Promise<boolean> {
     const sock = this.sock;
-    if (sock === null) return;
+    if (sock === null) return false;
     if (this.pairingTimer !== null) {
       clearTimeout(this.pairingTimer);
       this.pairingTimer = null;
     }
+    const previous = this.pairingStateValue;
+    const phoneDigits = digitsOnlyPhone(phone) ?? phone;
+    const phoneE164 = toE164(phoneDigits) ?? phoneDigits;
+    this.updatePairingState({
+      ...idlePairingState(),
+      phase: "code_pending",
+      phone_number: phoneE164,
+      can_refresh: false,
+    });
     let code: string | null = null;
     let failure: unknown = null;
     for (let attempt = 0; attempt < 3 && code === null; attempt += 1) {
-      if (this.sock !== sock) return;
+      if (this.sock !== sock) return false;
       try {
-        code = await sock.requestPairingCode(phone);
+        code = await sock.requestPairingCode(phoneDigits);
       } catch (error) {
         failure = error;
         // Rate limits and bad requests get worse with retries; only a dropped
@@ -2716,33 +2909,81 @@ class BaileysSession implements WhatsAppSession {
       // The code itself must never reach the log; the phone number and the
       // fact that WhatsApp answered are enough to debug a pairing attempt.
       this.logger.info(
-        { phone: toE164(phone) ?? phone },
+        { phone: phoneE164 },
         "pairing code issued",
       );
-      this.context.callbacks.onPairingCode({
+      const issuedAtMs = Date.now();
+      const issuedAt = new Date(issuedAtMs).toISOString();
+      const expiresAt = new Date(issuedAtMs + PAIRING_CODE_TTL_MS).toISOString();
+      this.pairingPhone = phoneDigits;
+      this.pairingRequested = true;
+      this.updatePairingState({
+        ...idlePairingState(issuedAtMs),
+        phase: "code_ready",
         code,
-        phone_number: toE164(phone) ?? phone,
-        expires_at: new Date(Date.now() + PAIRING_CODE_TTL_MS).toISOString(),
+        phone_number: phoneE164,
+        issued_at: issuedAt,
+        expires_at: expiresAt,
+        can_refresh: true,
       });
+      this.schedulePairingExpiry(expiresAt);
+      try {
+        this.context.callbacks.onPairingCode({
+          code,
+          phone_number: phoneE164,
+          expires_at: expiresAt,
+          issued_at: issuedAt,
+        });
+      } catch (error) {
+        this.logger.warn(
+          { error: safeErrorMessage(error) },
+          "failed to emit pairing code",
+        );
+      }
       this.setStatus({
         state: "pairing",
-        phone_number: toE164(phone),
+        phone_number: phoneE164,
         last_error: null,
       });
-      return;
+      return true;
     }
-    this.pairingPhone = null;
     const statusCode = errorStatusCode(failure);
     const refusal = pairingRequestFailure(statusCode);
     this.logger.warn(
       { error: safeErrorMessage(failure), statusCode, reason: refusal.code },
       "pairing code request failed",
     );
+    const previousStillValid =
+      refresh &&
+      previous.phase === "code_ready" &&
+      previous.code !== null &&
+      previous.expires_at !== null &&
+      Date.parse(previous.expires_at) > Date.now();
+    if (previousStillValid) {
+      this.updatePairingState({
+        ...previous,
+        last_error: refusal.message,
+        last_error_code: refusal.code,
+        can_refresh: this.canRefreshPairing(),
+        updated_at: nowRfc3339(),
+      });
+    } else {
+      this.updatePairingState({
+        ...idlePairingState(),
+        phase: "failed",
+        phone_number: phoneE164,
+        last_error: refusal.message,
+        last_error_code: refusal.code,
+        can_refresh: this.canRefreshPairing(),
+      });
+    }
     this.setStatus({
       state: "pairing",
+      phone_number: phoneE164,
       last_error: refusal.message,
       last_error_code: refusal.code,
     });
+    return false;
   }
 
   private async handleMessagesUpsert(event: {

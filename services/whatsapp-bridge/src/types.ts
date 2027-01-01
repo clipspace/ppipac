@@ -64,6 +64,8 @@ export interface PairingCodeEventData {
   code: string;
   phone_number: string;
   expires_at: string;
+  /** When the code was issued (optional additive field). */
+  issued_at?: string;
 }
 
 export type MediaKind = "image" | "video" | "audio" | "document" | "sticker";

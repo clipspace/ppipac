@@ -8,12 +8,16 @@
   "main": "dist/index.js",
   "scripts": {
     "dev": "tsx watch src/index.ts",
+    "prebuild": "node scripts/apply-baileys-patch.mjs",
     "build": "tsc -p tsconfig.json",
-    "start": "node dist/index.js",
+    "pretypecheck": "node scripts/apply-baileys-patch.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/index.js",
+    "pretest": "node scripts/apply-baileys-patch.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
-    "clean": "rm -rf dist"
+    "clean": "rm -rf dist",
+    "postinstall": "node scripts/apply-baileys-patch.mjs"
   },
   "dependencies": {
     "baileys": "7.2.3",

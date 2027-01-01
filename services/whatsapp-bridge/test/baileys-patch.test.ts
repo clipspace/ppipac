@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
@@ -34,6 +35,24 @@ describe("baileys behaviours ppipac relies on", () => {
     const socket = read("lib/Socket/socket.js");
     const hello = socket.slice(socket.indexOf("const sendCompanionHello = async"));
     expect(hello.slice(0, 600)).toContain("return query({");
+  });
+
+  it("keeps the service-local Android pairing patch applied", () => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const patchFile = path.join(here, "../patches/baileys+7.2.3.patch");
+    const applyScript = path.join(here, "../scripts/apply-baileys-patch.mjs");
+    expect(existsSync(patchFile)).toBe(true);
+    expect(existsSync(applyScript)).toBe(true);
+    const utils = read("lib/Utils/companion-reg-client-utils.js");
+    const androidBranch = utils.slice(
+      utils.indexOf("if (browserName.toLowerCase().includes('android'))"),
+    );
+    expect(androidBranch.slice(0, 300)).toContain(
+      "id: CompanionWebClientType.CHROME.toString()",
+    );
+    expect(androidBranch.slice(0, 300)).toContain(
+      "display: `${browserName} (${os})`",
+    );
   });
 
   it("tags view-once media with its real media type", () => {

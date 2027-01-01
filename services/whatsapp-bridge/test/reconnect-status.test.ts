@@ -341,6 +341,43 @@ describe("Baileys connection status", () => {
     }
   });
 
+  it("marks a timed-out phone pairing as expired, clears code state and wipes creds", async () => {
+    baileysState.sockets.length = 0;
+    const capture = makeContext(null);
+    const session = new BaileysWhatsAppAdapter().createSession(capture.context);
+    try {
+      await session.start({ phoneNumber: "+420 777 000 000" });
+      const socket = baileysState.sockets[0];
+      if (socket === undefined) throw new Error("socket not created");
+      updateFor(socket)({ qr: "pairing-qr" });
+      await waitFor(() => capture.codes.length === 1);
+      expect(session.pairingState()).toMatchObject({
+        phase: "code_ready",
+        code: "ABCDEFGH",
+        phone_number: "+420777000000",
+        can_refresh: true,
+      });
+      updateFor(socket)({
+        connection: "close",
+        lastDisconnect: { error: { output: { statusCode: 408 } } },
+      });
+      await waitFor(() => capture.disconnects.length === 1);
+      expect(session.status()).toMatchObject({
+        state: "error",
+        last_error_code: "pairing_expired",
+      });
+      expect(session.pairingState()).toMatchObject({
+        phase: "failed",
+        code: null,
+        last_error_code: "pairing_expired",
+        can_refresh: false,
+      });
+      expect(capture.deleted).toBe(1);
+    } finally {
+      await session.stop();
+    }
+  });
+
   it("emits disconnected status on explicit logout", async () => {
     baileysState.sockets.length = 0;
     const capture = makeContext(registeredCreds());

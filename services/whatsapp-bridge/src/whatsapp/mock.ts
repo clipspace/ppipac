@@ -14,7 +14,14 @@ import {
   normalizePollInput,
   pollWithTotals,
 } from "../polls.js";
-import { PAIRING_CODE_TTL_MS } from "./pairing.js";
+import {
+  PAIRING_CODE_TTL_MS,
+  digitsOnlyPhone,
+  effectivePairingState,
+  idlePairingState,
+  pairingCodeExpired,
+  type PairingState,
+} from "./pairing.js";
 import { SendIdempotency } from "../send-idempotency.js";
 import type { BackfillReport } from "./media-backfill.js";
 import type {
@@ -48,6 +55,7 @@ import type {
   WhatsAppStatus,
 } from "../types.js";
 import type {
+  RefreshPairingOptions,
   SessionContext,
   StartSessionOptions,
   WhatsAppAdapter,
@@ -101,6 +109,9 @@ class MockSession implements WhatsAppSession {
   };
   private running = false;
   private statusSequence = 0;
+  private pairingStateValue: PairingState = idlePairingState();
+  private pairingExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+  private pairingCodeCounter = 0;
 
   constructor(private readonly context: SessionContext) {
     this.logger =
@@ -111,10 +122,15 @@ class MockSession implements WhatsAppSession {
     return { ...this.statusValue };
   }
 
+  pairingState(): PairingState {
+    return effectivePairingState({ ...this.pairingStateValue });
+  }
+
   async start(options: StartSessionOptions = {}): Promise<void> {
     if (this.running) return;
     this.running = true;
     this.clearTimers();
+    this.pairingCodeCounter = 0;
 
     this.setStatus({
       state: "pairing",
@@ -124,22 +140,19 @@ class MockSession implements WhatsAppSession {
 
     const phone = options.phoneNumber?.replace(/\D/g, "") ?? "";
     if (phone !== "") {
-      try {
-        this.context.callbacks.onPairingCode({
-          code: "MOCK2345",
-          phone_number: `+${phone}`,
-          expires_at: new Date(Date.now() + PAIRING_CODE_TTL_MS).toISOString(),
-        });
-      } catch (error) {
-        this.logger.warn(
-          { error: safeErrorMessage(error) },
-          "mock adapter failed to emit a pairing code",
-        );
-      }
+      this.issueMockCode(phone);
+      return;
     }
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    this.updatePairingState({
+      ...idlePairingState(),
+      phase: "qr_ready",
+      expires_at: expiresAt,
+      can_refresh: true,
+    });
     const qr: QrEventData = {
       qr: `mock-whatsapp-qr-${this.context.userId}`,
-      expires_at: new Date(Date.now() + 60_000).toISOString(),
+      expires_at: expiresAt,
     };
     try {
       this.context.callbacks.onQr(qr);
@@ -152,6 +165,7 @@ class MockSession implements WhatsAppSession {
 
     this.later(() => {
       if (!this.running) return;
+      this.updatePairingState(idlePairingState());
       this.setStatus({
         state: "connected",
         phone_number: MOCK_PHONE_NUMBER,
@@ -160,9 +174,32 @@ class MockSession implements WhatsAppSession {
     }, CONNECT_DELAY_MS);
   }
 
+  async refreshPairing(
+    options: RefreshPairingOptions = {},
+  ): Promise<PairingState> {
+    if (!this.running) {
+      throw new BridgeUnavailableError("WhatsApp pairing socket is not active", 503);
+    }
+    if (this.statusValue.state === "connected") {
+      throw new BadRequestError(
+        "This WhatsApp account is already linked. Unlink it or request replacement pairing to link a new phone.",
+      );
+    }
+    const phone =
+      digitsOnlyPhone(options.phoneNumber) ??
+      digitsOnlyPhone(this.pairingStateValue.phone_number);
+    if (phone === null) {
+      throw new BadRequestError("no phone number is waiting for a pairing code");
+    }
+    this.issueMockCode(phone);
+    return this.pairingState();
+  }
+
   async stop(): Promise<void> {
     this.running = false;
+    this.clearPairingExpiryTimer();
     this.clearTimers();
+    this.updatePairingState(idlePairingState());
     this.setStatus({
       state: "disconnected",
       phone_number: null,
@@ -172,6 +209,92 @@ class MockSession implements WhatsAppSession {
 
   async logout(): Promise<void> {
     await this.stop();
+  }
+
+  private issueMockCode(phoneDigits: string): void {
+    this.clearPairingExpiryTimer();
+    this.pairingCodeCounter += 1;
+    const code =
+      this.pairingCodeCounter === 1
+        ? "MOCK2345"
+        : `MOCK${String(2345 + this.pairingCodeCounter - 1).padStart(4, "0")}`;
+    const issuedAtMs = Date.now();
+    const issuedAt = new Date(issuedAtMs).toISOString();
+    const expiresAt = new Date(issuedAtMs + PAIRING_CODE_TTL_MS).toISOString();
+    const phoneNumber = `+${phoneDigits}`;
+    this.updatePairingState({
+      ...idlePairingState(issuedAtMs),
+      phase: "code_ready",
+      code,
+      phone_number: phoneNumber,
+      issued_at: issuedAt,
+      expires_at: expiresAt,
+      can_refresh: true,
+    });
+    try {
+      this.context.callbacks.onPairingCode({
+        code,
+        phone_number: phoneNumber,
+        expires_at: expiresAt,
+        issued_at: issuedAt,
+      });
+    } catch (error) {
+      this.logger.warn(
+        { error: safeErrorMessage(error) },
+        "mock adapter failed to emit a pairing code",
+      );
+    }
+    this.setStatus({
+      state: "pairing",
+      phone_number: phoneNumber,
+      last_error: null,
+    });
+    const timer = setTimeout(() => {
+      if (this.pairingExpiryTimer === timer) this.pairingExpiryTimer = null;
+      if (
+        !this.running ||
+        this.pairingStateValue.phase !== "code_ready" ||
+        this.pairingStateValue.expires_at !== expiresAt
+      ) {
+        return;
+      }
+      const failure = pairingCodeExpired();
+      this.updatePairingState({
+        ...this.pairingStateValue,
+        phase: "expired",
+        code: null,
+        last_error: failure.message,
+        last_error_code: failure.code,
+        can_refresh: this.running,
+        updated_at: nowRfc3339(),
+      });
+      this.setStatus({
+        state: "pairing",
+        phone_number: phoneNumber,
+        last_error: failure.message,
+        last_error_code: failure.code,
+      });
+    }, PAIRING_CODE_TTL_MS);
+    timer.unref?.();
+    this.pairingExpiryTimer = timer;
+  }
+
+  private updatePairingState(next: PairingState): void {
+    this.pairingStateValue = { ...next };
+    try {
+      this.context.callbacks.onPairingState?.({ ...next });
+    } catch (error) {
+      this.logger.warn(
+        { error: safeErrorMessage(error) },
+        "mock adapter failed to emit pairing state",
+      );
+    }
+  }
+
+  private clearPairingExpiryTimer(): void {
+    if (this.pairingExpiryTimer === null) return;
+    clearTimeout(this.pairingExpiryTimer);
+    this.pairingExpiryTimer = null;
   }
 
   async send(request: SendRequest): Promise<SendResult> {

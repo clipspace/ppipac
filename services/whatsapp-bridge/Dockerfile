@@ -6,6 +6,8 @@ WORKDIR /repo
 COPY package.json package-lock.json ./
 COPY apps/web/package.json apps/web/package.json
 COPY services/whatsapp-bridge/package.json services/whatsapp-bridge/package.json
+COPY services/whatsapp-bridge/scripts/apply-baileys-patch.mjs services/whatsapp-bridge/scripts/apply-baileys-patch.mjs
+COPY services/whatsapp-bridge/patches/baileys+7.2.3.patch services/whatsapp-bridge/patches/baileys+7.2.3.patch
 COPY packages/contracts/package.json packages/contracts/package.json
 RUN npm ci
 

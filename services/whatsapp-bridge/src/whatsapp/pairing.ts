@@ -200,3 +200,97 @@ export function pairingHandshakeTimeout(): StatusFailure {
       "WhatsApp did not return a pairing code in time. Scan the QR code instead.",
   };
 }
+
+/**
+ * Lifecycle of the current pairing attempt. `code_ready` carries a live 8-char
+ * code until `expires_at`; a stable socket may keep the attempt open past that
+ * so an explicit refresh can issue a new code without reconnecting.
+ */
+export type PairingPhase =
+  | "idle"
+  | "handshake"
+  | "code_pending"
+  | "code_ready"
+  | "qr_ready"
+  | "expired"
+  | "failed";
+
+/**
+ * Per-user pairing snapshot served by `GET /sessions/:userId/pairing` and
+ * `SessionManager.getPairingState`. `code` is only present while
+ * `phase === "code_ready"` and `expires_at` is in the future; it is never
+ * logged.
+ */
+export interface PairingState {
+  phase: PairingPhase;
+  code: string | null;
+  phone_number: string | null;
+  issued_at: string | null;
+  expires_at: string | null;
+  last_error: string | null;
+  last_error_code: WhatsAppErrorCode | null;
+  /** True when a live pairing socket can issue a fresh code on refresh. */
+  can_refresh: boolean;
+  updated_at: string;
+}
+
+/** Digits-only phone helper shared by pairing state comparisons. */
+export function digitsOnlyPhone(raw: string | null | undefined): string | null {
+  const digits = (raw ?? "").replace(/\D/g, "");
+  return digits === "" ? null : digits;
+}
+
+export function samePairingPhone(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): boolean {
+  const a = digitsOnlyPhone(left);
+  const b = digitsOnlyPhone(right);
+  return a !== null && b !== null && a === b;
+}
+
+export function idlePairingState(
+  nowMs: number = Date.now(),
+): PairingState {
+  return {
+    phase: "idle",
+    code: null,
+    phone_number: null,
+    issued_at: null,
+    expires_at: null,
+    last_error: null,
+    last_error_code: null,
+    can_refresh: false,
+    updated_at: new Date(nowMs).toISOString(),
+  };
+}
+
+/** The code's advertised minute elapsed while the pairing socket stayed open. */
+export function pairingCodeExpired(): StatusFailure {
+  return {
+    code: "pairing_expired",
+    message: "The pairing code expired. Request a new code to link this device.",
+  };
+}
+
+/**
+ * Read-time view of a snapshot: if the code TTL passed before the expiry timer
+ * ran (suspended event loop, fake clocks), report it expired and withhold the
+ * dead code so callers can never replay it.
+ */
+export function effectivePairingState(
+  state: PairingState,
+  nowMs: number = Date.now(),
+): PairingState {
+  if (state.phase !== "code_ready" || state.expires_at === null) return state;
+  const expires = Date.parse(state.expires_at);
+  if (!Number.isFinite(expires) || expires > nowMs) return state;
+  return {
+    ...state,
+    phase: "expired",
+    code: null,
+    last_error: state.last_error ?? pairingCodeExpired().message,
+    last_error_code: state.last_error_code ?? "pairing_expired",
+    updated_at: new Date(nowMs).toISOString(),
+  };
+}
