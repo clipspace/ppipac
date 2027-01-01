@@ -39,6 +39,7 @@ use ppipac_desktop_core::typing::typing_label;
 use ppipac_desktop_core::update;
 use ppipac_desktop_core::vault;
 
+use super::loading::{self, LoadingMark};
 use super::reply_quote;
 use super::{
     day_key, format_day, format_size, format_time, initials, AccountAction, AccountLoginState, App,
@@ -410,29 +411,25 @@ impl App {
     /* --------------------------------------------------------------------- */
 
     fn loading_view(&self) -> Element<'_, Message> {
-        container(
-            column![
-                label("ppipac", 30, theme::ink()),
-                space().height(Length::Fixed(10.0)),
-                reading(
-                    "Connecting to your server. The vault stays locked until you enter your PIN.",
-                    17,
-                    theme::moss(),
-                )
-                .width(Length::Fill),
-                space().height(Length::Fixed(14.0)),
-                label(&self.config.server_url, 12, theme::moss()),
-            ]
-            .spacing(0)
-            .max_width(460.0),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
-        .padding(48.0)
-        .style(theme::paper)
-        .into()
+        let palette = theme::palette();
+        let color = loading::loading_mark_color(palette.paper, palette.ink, palette.signal);
+        let elapsed = self.now.saturating_duration_since(self.anim_origin);
+        let breath = loading::loading_breath(elapsed, self.reduce_motion);
+        let width = loading::loading_mark_width(self.window_size.width, self.window_size.height);
+        let height = loading::loading_mark_height(width);
+        let mark: Element<'_, Message> = canvas(LoadingMark { color, breath })
+            .width(Length::Fixed(width))
+            .height(Length::Fixed(height))
+            .into();
+
+        container(mark)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .padding(48.0)
+            .style(theme::paper)
+            .into()
     }
 
     fn setup_view(&self) -> Element<'_, Message> {
@@ -5617,7 +5614,7 @@ impl App {
                 medium("Reduce motion", 14, theme::ink()),
                 space().height(Length::Fixed(3.0)),
                 label(
-                    "Arrival fades, drawer slides, and the rail expansion are skipped.",
+                    "Arrival fades, drawer slides, the loading mark, and rail expansion stay still.",
                     11,
                     theme::moss()
                 ),

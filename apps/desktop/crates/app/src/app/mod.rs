@@ -1,5 +1,6 @@
 //! ppipac desktop — native iced application state and update loop.
 
+mod loading;
 mod private_reply;
 mod reply_quote;
 mod view;
@@ -1553,7 +1554,7 @@ impl App {
             Screen::Unlock => "Unlock · ppipac".to_owned(),
             Screen::Setup => "Server · ppipac".to_owned(),
             Screen::Login | Screen::Register => "Sign in · ppipac".to_owned(),
-            Screen::Loading => "Connecting · ppipac".to_owned(),
+            Screen::Loading => "ppipac".to_owned(),
         }
     }
 
@@ -1612,6 +1613,11 @@ impl App {
     }
 
     pub fn needs_frames(&self) -> bool {
+        // The loading mark breathes only when motion is allowed; reduced
+        // motion shows the same mark pinned still with no frame loop.
+        if self.screen == Screen::Loading && !self.reduce_motion {
+            return true;
+        }
         let voice_playing = self.voice_playback.values().any(VoicePlayback::is_playing);
         if self.reduce_motion {
             // Transport progress still needs frames even with reduced motion.
@@ -12207,5 +12213,53 @@ mod tests {
             assert!(!model.contains(&needle), "mod.rs still contains {needle}");
         }
         assert!(view.contains("Encrypted at rest"));
+    }
+
+    #[test]
+    fn loading_screen_title_is_the_brand_only() {
+        let mut app = test_app();
+        app.screen = Screen::Loading;
+        assert_eq!(app.title(), "ppipac");
+    }
+
+    #[test]
+    fn loading_screen_requests_frames_only_while_motion_is_allowed() {
+        let mut app = test_app();
+        app.screen = Screen::Loading;
+        app.reduce_motion = false;
+        assert!(app.needs_frames());
+        app.reduce_motion = true;
+        assert!(!app.needs_frames());
+
+        app.screen = Screen::Unlock;
+        app.reduce_motion = false;
+        assert!(!app.needs_frames());
+    }
+
+    #[test]
+    fn loading_view_is_logo_only_with_no_verbose_copy() {
+        let view = include_str!("view.rs");
+        let start = view.find("fn loading_view").expect("loading view");
+        let tail = &view[start..];
+        let end = tail
+            .find("\n    fn setup_view")
+            .expect("setup view follows");
+        let loading = &tail[..end];
+        assert!(
+            loading.contains("LoadingMark"),
+            "loading view uses the brand mark canvas"
+        );
+        assert!(
+            loading.contains("loading_mark_color"),
+            "mark follows the active palette"
+        );
+        assert!(loading.contains("loading_breath"));
+        for forbidden in ["label(", "reading(", "text(", "server_url", "Connecting to"] {
+            assert!(
+                !loading.contains(forbidden),
+                "loading view still contains visible copy/progress hint: {forbidden}"
+            );
+        }
+        assert!(!view.contains("Connecting to your server"));
     }
 }

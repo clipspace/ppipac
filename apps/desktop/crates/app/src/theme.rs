@@ -624,6 +624,27 @@ pub fn with_alpha(color: Color, alpha: f32) -> Color {
     }
 }
 
+/// WCAG relative luminance of an sRGB colour, ignoring alpha.
+#[must_use]
+pub fn relative_luminance(color: Color) -> f32 {
+    fn channel(value: f32) -> f32 {
+        if value <= 0.040_45 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
+}
+
+/// WCAG contrast ratio between two colours, ignoring alpha.
+#[must_use]
+pub fn contrast_ratio(a: Color, b: Color) -> f32 {
+    let (a, b) = (relative_luminance(a), relative_luminance(b));
+    let (hi, lo) = if a > b { (a, b) } else { (b, a) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
 /// Custom theme. Widget styles below override everything visual; the palette
 /// keeps default text/selection coherent where a style is not supplied.
 #[must_use]
