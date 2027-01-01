@@ -156,7 +156,7 @@ export default function UnlockScreen() {
           <View style={styles.userRow}>
             <AppText variant="body">{auth.user?.username ?? t("auth.yourAccount")}</AppText>
             <AppText variant="micro">
-              {auth.storageMode === "encrypted" ? t("auth.encrypted") : t("auth.plain")}
+              {t("auth.encrypted")}
             </AppText>
           </View>
           <TextButton onPress={confirmSignOut} color={colors.moss}>

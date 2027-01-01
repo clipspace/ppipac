@@ -22,6 +22,7 @@ import {
   type ServerBackupStatus,
 } from "@/lib/server-backup";
 import { requestServerBackupRefresh } from "@/lib/server-backup-refresh";
+import { isLegacyStorageError } from "@/lib/storage-mode";
 import { colors } from "@/lib/theme";
 
 type Busy = "move" | "connect" | "delete" | null;
@@ -82,7 +83,7 @@ export function ServerBackupActions({
         setErrorKey(key);
         if (
           key === "backup.server.error.vaultLocked" ||
-          key === "backup.server.error.plainMode" ||
+          key === "backup.server.error.storageRequired" ||
           key === "backup.server.error.driveNotConfigured" ||
           key === "backup.server.error.driveNotConnected"
         ) {
@@ -158,9 +159,8 @@ export function ServerBackupActions({
       } else {
         setErrorKey(driveErrorKeyFor(cause));
         if (
-          isApiError(cause) &&
-          (cause.code === "drive_not_configured" ||
-            cause.code === "plain_mode_unsupported")
+          (isApiError(cause) && cause.code === "drive_not_configured") ||
+          isLegacyStorageError(cause)
         ) {
           requestServerBackupRefresh();
         }

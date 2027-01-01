@@ -122,7 +122,6 @@ export const SETTINGS_SECTION_DEFINITIONS: readonly SettingsSectionDefinition[] 
 export interface SettingsSectionState {
   /** `AuthStatus`; "locked" and "unlocked" are the two the index names. */
   accountStatus: string;
-  storageMode: string | null;
   accountCount: number;
   appearanceName: string;
   /** `null` when the appearance mode pins its own palette. */
@@ -171,7 +170,6 @@ export function sectionTitle(
 }
 
 function accountValue(state: SettingsSectionState, translate: Translate): string {
-  if (state.storageMode === "plain") return translate("settings.value.plainStorage");
   if (state.accountStatus === "unlocked") return translate("settings.value.unlocked");
   if (state.accountStatus === "locked") return translate("settings.value.locked");
   return UNKNOWN;

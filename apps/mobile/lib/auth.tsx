@@ -27,9 +27,9 @@ import {
   zeroize,
 } from "@ppipac/client-core";
 import type {
+  EncryptedVault,
   KekSource,
   LoginResponse,
-  StorageMode,
   User,
   Vault,
 } from "@ppipac/contracts";
@@ -84,6 +84,10 @@ import { clearQueryCache, purgeMessageCache } from "./query";
 import { disableSms } from "./sms";
 import { signInError, type SignInStep } from "./sign-in";
 import {
+  isEncryptedStorageMode,
+  isLegacyStorageError,
+} from "./storage-mode";
+import {
   clearSession,
   loadServerUrl,
   readSeenRestore,
@@ -125,7 +129,7 @@ interface AuthContextValue {
   status: AuthStatus;
   user: ProfileUser | null;
   serverUrl: string | null;
-  storageMode: StorageMode | null;
+  storageMode: "encrypted" | null;
   /** Secret needed to unlock the vault: the account password or a PIN. */
   kekSource: KekSource | null;
   /** Device-local PIN / biometric unlock, null until the keystore is read. */
@@ -148,7 +152,6 @@ interface AuthContextValue {
   registerAccount: (input: {
     username: string;
     password: string;
-    mode: StorageMode;
     pin?: string;
   }) => Promise<void>;
   unlock: (pin: string) => Promise<void>;
@@ -619,39 +622,40 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   /* --------------------------------------------------------------- restore */
 
   /**
-   * Open what the device already holds without the server. Plain accounts go
-   * straight to the workspace. Encrypted ones prefer the OS-sealed device key;
-   * without it they land on the local unlock screen, which verifies password,
-   * vault PIN, quick PIN or biometrics offline and keeps `serverCheckPending`
-   * until `/auth/unlock` can be confirmed on reconnect.
+   * Open what the device already holds without the server. Only an encrypted
+   * account with its wrapped vault qualifies; a legacy plain session is
+   * refused in place without opening or wiping it. Encrypted sessions prefer
+   * the OS-sealed device key; without it they land on the local unlock screen,
+   * which verifies password, vault PIN, quick PIN or biometrics offline and
+   * keeps `serverCheckPending` until `/auth/unlock` can be confirmed on
+   * reconnect.
    */
   const enterOfflineSession = useCallback(
-    async (): Promise<"opened" | "no-session" | "no-vault"> => {
+    async (): Promise<"opened" | "no-session" | "no-vault" | "legacy"> => {
       const session = sessionRef.current;
       if (!session) return "no-session";
       setRestoreError(null);
-      if (session.user.storage_mode === "encrypted") {
-        if (!hasEncryptedVault(session.vault)) return "no-vault";
-        setKekSource(vaultKekSource(session.vault));
-        const auto = await openQuickDevice(
-          session.user.username,
-          session.vault,
-        ).catch(() => null);
-        if (sessionRef.current !== session) {
-          if (auto) zeroize(auto);
-          return "opened";
-        }
-        if (!auto) {
-          setAuthStatus("locked");
-          return "opened";
-        }
-        lifecycleEpoch.current = advanceEpoch(lifecycleEpoch.current);
-        zeroize(dekRef.current);
-        dekRef.current = auto;
-        markServerCheckPending(true);
-        setAuthStatus("unlocked");
+      if (!isEncryptedStorageMode(session.user.storage_mode)) return "legacy";
+      if (!hasEncryptedVault(session.vault)) {
+        return session.vault ? "legacy" : "no-vault";
+      }
+      setKekSource(vaultKekSource(session.vault));
+      const auto = await openQuickDevice(
+        session.user.username,
+        session.vault,
+      ).catch(() => null);
+      if (sessionRef.current !== session) {
+        if (auto) zeroize(auto);
         return "opened";
       }
+      if (!auto) {
+        setAuthStatus("locked");
+        return "opened";
+      }
+      lifecycleEpoch.current = advanceEpoch(lifecycleEpoch.current);
+      zeroize(dekRef.current);
+      dekRef.current = auto;
+      markServerCheckPending(true);
       setAuthStatus("unlocked");
       return "opened";
     },
@@ -702,6 +706,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           return;
         }
 
+        // A legacy unencrypted session or vault is refused in place. Do not
+        // open it, and do not delete or rewrite the stored session either.
+        if (
+          !isEncryptedStorageMode(stored.user.storage_mode) ||
+          Boolean(stored.vault && !hasEncryptedVault(stored.vault))
+        ) {
+          sessionRef.current = null;
+          setRestoreError(translateCurrent("auth.plainMigrationRequired"));
+          apply("restore_failed");
+          return;
+        }
+
         setHasStoredSession(true);
         sessionRef.current = stored;
         setApiToken(stored.token);
@@ -745,6 +761,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           prefetchedKey?.dispose();
           return;
         }
+        if (!isEncryptedStorageMode(snapshot.user.storage_mode)) {
+          prefetchedKey?.dispose();
+          setApiToken(null);
+          setSessionToken(null);
+          sessionRef.current = null;
+          setHasStoredSession(false);
+          setUser(null);
+          setRestoreError(translateCurrent("auth.plainMigrationRequired"));
+          apply("restore_failed");
+          return;
+        }
         const merged: StoredSession = {
           ...stored,
           user: snapshot.user,
@@ -768,62 +795,67 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
         }
 
-        if (snapshot.user.storage_mode === "encrypted") {
-          if (!hasEncryptedVault(stored.vault)) {
-            prefetchedKey?.dispose();
-            dropSession();
-            setRestoreError(translateCurrent("auth.sessionNoVault"));
-            apply("signed_out");
-            return;
-          }
-          setKekSource(vaultKekSource(stored.vault));
+        if (!hasEncryptedVault(stored.vault)) {
+          prefetchedKey?.dispose();
+          dropSession();
+          setRestoreError(translateCurrent("auth.sessionNoVault"));
+          apply("signed_out");
+          return;
+        }
+        setKekSource(vaultKekSource(stored.vault));
 
-          // Automatic unlock: the DEK was sealed by the OS keystore on the last
-          // successful unlock. The server still has to accept it, so a key that
-          // went stale (sign-out elsewhere, new vault) lands on the unlock screen.
-          if (prefetchedKey) await prefetchedKey.promise;
-          if (!current()) {
-            prefetchedKey?.dispose();
+        // Automatic unlock: the DEK was sealed by the OS keystore on the last
+        // successful unlock. The server still has to accept it, so a key that
+        // went stale (sign-out elsewhere, new vault) lands on the unlock screen.
+        if (prefetchedKey) await prefetchedKey.promise;
+        if (!current()) {
+          prefetchedKey?.dispose();
+          return;
+        }
+        const auto = prefetchedKey?.take() ?? null;
+        if (auto) {
+          try {
+            // This is an unlock too: a lock in flight must not apply after it.
+            lifecycleEpoch.current = advanceEpoch(lifecycleEpoch.current);
+            await unlockOnServer(auto);
+            if (!current()) {
+              zeroize(auto);
+              return;
+            }
+            markServerCheckPending(false);
+            dekRef.current = auto;
+            apply("unlocked");
             return;
-          }
-          const auto = prefetchedKey?.take() ?? null;
-          if (auto) {
-            try {
-              // This is an unlock too: a lock in flight must not apply after it.
-              lifecycleEpoch.current = advanceEpoch(lifecycleEpoch.current);
-              await unlockOnServer(auto);
+          } catch (error) {
+            if (decideUnlockKey(error) === "keep") {
+              // Offline: the key matches this vault locally, so open now and
+              // confirm with the server once a request gets through again.
               if (!current()) {
                 zeroize(auto);
                 return;
               }
-              markServerCheckPending(false);
+              markServerCheckPending(true);
               dekRef.current = auto;
               apply("unlocked");
               return;
-            } catch (error) {
-              if (decideUnlockKey(error) === "keep") {
-                // Offline: the key matches this vault locally, so open now and
-                // confirm with the server once a request gets through again.
-                if (!current()) {
-                  zeroize(auto);
-                  return;
-                }
-                markServerCheckPending(true);
-                dekRef.current = auto;
-                apply("unlocked");
-                return;
-              }
-              zeroize(auto);
             }
+            zeroize(auto);
           }
-          apply("locked");
-        } else {
-          prefetchedKey?.dispose();
-          apply("unlocked");
         }
+        apply("locked");
       } catch (error) {
         prefetchedKey?.dispose();
         if (!current()) return;
+        if (isLegacyStorageError(error)) {
+          setApiToken(null);
+          setSessionToken(null);
+          sessionRef.current = null;
+          setHasStoredSession(false);
+          setUser(null);
+          setRestoreError(translateCurrent("auth.plainMigrationRequired"));
+          apply("restore_failed");
+          return;
+        }
         const code =
           error && typeof error === "object" && "status" in error
             ? Number((error as { status: unknown }).status)
@@ -853,6 +885,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
           const opened = await enterOfflineSession();
           if (opened === "opened") return;
+          if (opened === "legacy") {
+            setRestoreError(translateCurrent("auth.plainMigrationRequired"));
+            apply("restore_failed");
+            return;
+          }
           if (opened === "no-vault") {
             dropSession();
             apply("signed_out");
@@ -965,13 +1002,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         throw new Error(translateCurrent("auth.chooseServerFirst"));
       }
       setApiBaseUrl(origin);
-      const response: LoginResponse = await api.login({
-        username: username.trim(),
-        password,
-      });
+      let response: LoginResponse;
+      try {
+        response = await api.login({
+          username: username.trim(),
+          password,
+        });
+      } catch (cause) {
+        if (isLegacyStorageError(cause)) {
+          setApiToken(null);
+          throw new Error(translateCurrent("auth.plainMigrationRequired"));
+        }
+        throw cause;
+      }
 
       if (!response.user || typeof response.user.username !== "string") {
         throw new Error(translateCurrent("auth.unexpectedResponse"));
+      }
+      if (!isEncryptedStorageMode(response.user.storage_mode)) {
+        setApiToken(null);
+        throw new Error(translateCurrent("auth.plainMigrationRequired"));
       }
 
       const session: StoredSession = {
@@ -988,65 +1038,61 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Authorization header, so the server answered 401 before the handler.
       setApiToken(response.token);
 
-      if (response.user.storage_mode === "encrypted") {
-        if (!hasEncryptedVault(response.vault)) {
-          setApiToken(null);
-          throw new Error(translateCurrent("auth.encryptedNoVault"));
-        }
-        const source = vaultKekSource(response.vault);
-        setKekSource(source);
+      if (!hasEncryptedVault(response.vault)) {
+        setApiToken(null);
+        throw new Error(translateCurrent("auth.encryptedNoVault"));
+      }
+      const source = vaultKekSource(response.vault);
+      setKekSource(source);
 
-        if (source === "password") {
-          // The password that just opened the account also unwraps the vault.
-          // Open it *before* exposing the locked screen: adopting a locked
-          // session first sent the user to the unlock screen for a moment (or
-          // for good, when the request failed) and asked for the same password
-          // twice.
-          let dek: Uint8Array;
-          onStep?.("opening_vault");
-          try {
-            dek = await unlockVault(
-              response.vault,
-              password,
-              response.user.username,
-            );
-          } catch (cause) {
-            setApiToken(null);
-            throw signInError(cause, "vault");
-          }
-          onStep?.("unlocking_server");
-          let unlockError: unknown = null;
-          try {
-            await unlockOnServer(dek);
-          } catch (cause) {
-            unlockError = cause;
-          }
-          const decision = decideUnlockKey(unlockError);
-          if (decision === "zeroize") {
-            zeroize(dek);
-            // The login was valid and its token already authorized this
-            // request, so keep the session in the locked state: the user
-            // lands on the unlock screen with a working token and can retry
-            // there, exactly like a stored-but-locked session after
-            // restore(). The error is still reported to the login screen.
-            adoptSession(session, "locked");
-            throw signInError(unlockError, "server");
-          }
-          zeroize(dekRef.current);
-          dekRef.current = dek;
-          markServerCheckPending(decision === "keep");
-          adoptSession(session, "unlocked");
-          await rememberDevice(dek);
-          if (decision === "unlock") {
-            void refreshVaultCost(session, password, dek);
-          }
-        } else {
-          // A vault wrapped with a separate PIN needs that PIN, which the
-          // account password cannot supply.
+      if (source === "password") {
+        // The password that just opened the account also unwraps the vault.
+        // Open it *before* exposing the locked screen: adopting a locked
+        // session first sent the user to the unlock screen for a moment (or
+        // for good, when the request failed) and asked for the same password
+        // twice.
+        let dek: Uint8Array;
+        onStep?.("opening_vault");
+        try {
+          dek = await unlockVault(
+            response.vault,
+            password,
+            response.user.username,
+          );
+        } catch (cause) {
+          setApiToken(null);
+          throw signInError(cause, "vault");
+        }
+        onStep?.("unlocking_server");
+        let unlockError: unknown = null;
+        try {
+          await unlockOnServer(dek);
+        } catch (cause) {
+          unlockError = cause;
+        }
+        const decision = decideUnlockKey(unlockError);
+        if (decision === "zeroize") {
+          zeroize(dek);
+          // The login was valid and its token already authorized this
+          // request, so keep the session in the locked state: the user
+          // lands on the unlock screen with a working token and can retry
+          // there, exactly like a stored-but-locked session after
+          // restore(). The error is still reported to the login screen.
           adoptSession(session, "locked");
+          throw signInError(unlockError, "server");
+        }
+        zeroize(dekRef.current);
+        dekRef.current = dek;
+        markServerCheckPending(decision === "keep");
+        adoptSession(session, "unlocked");
+        await rememberDevice(dek);
+        if (decision === "unlock") {
+          void refreshVaultCost(session, password, dek);
         }
       } else {
-        adoptSession(session, "unlocked");
+        // A vault wrapped with a separate PIN needs that PIN, which the
+        // account password cannot supply.
+        adoptSession(session, "locked");
       }
       success();
     },
@@ -1065,7 +1111,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (input: {
       username: string;
       password: string;
-      mode: StorageMode;
       pin?: string;
     }) => {
       const origin = serverUrl ?? (await loadServerUrl());
@@ -1079,33 +1124,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       let dek: Uint8Array | null = null;
 
       try {
-        let vault: Vault;
-        if (input.mode === "encrypted") {
-          const usePin = Boolean(input.pin);
-          if (usePin && input.pin && !pinMeetsMinimum(input.pin)) {
-            throw new Error(translateCurrent("auth.vaultPinMin"));
-          }
-          const secret = usePin && input.pin ? input.pin : input.password;
-          const created = await createVault(
-            username,
-            secret,
-            undefined,
-            usePin ? "pin" : "password",
-          );
-          vault = created.vault;
-          dek = created.dek;
-          setKekSource(usePin ? "pin" : "password");
-        } else {
-          vault = { version: 1, mode: "plain" };
-          setKekSource(null);
+        const usePin = Boolean(input.pin);
+        if (usePin && input.pin && !pinMeetsMinimum(input.pin)) {
+          throw new Error(translateCurrent("auth.vaultPinMin"));
         }
+        const secret = usePin && input.pin ? input.pin : input.password;
+        const created = await createVault(
+          username,
+          secret,
+          undefined,
+          usePin ? "pin" : "password",
+        );
+        const vault: EncryptedVault = created.vault;
+        dek = created.dek;
+        setKekSource(usePin ? "pin" : "password");
 
         const response = await api.register({
           username,
           password: input.password,
-          storage_mode: input.mode,
+          storage_mode: "encrypted",
           vault,
-        } as Parameters<typeof api.register>[0]);
+        });
+        if (!isEncryptedStorageMode(response.user.storage_mode)) {
+          throw new Error(translateCurrent("auth.plainMigrationRequired"));
+        }
 
         const session: StoredSession = {
           token: response.token,
@@ -1115,9 +1157,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         };
         setRestoreError(null);
         setServerUrl(origin);
-        adoptSession(session, input.mode === "encrypted" ? "locked" : "unlocked");
+        adoptSession(session, "locked");
 
-        if (input.mode === "encrypted" && dek) {
+        if (dek) {
           await unlockOnServer(dek);
           markServerCheckPending(false);
           dekRef.current = dek;
@@ -1180,7 +1222,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (pin: string) => {
       await settlePendingRestore();
       const session = sessionRef.current;
-      if (!session || !hasEncryptedVault(session.vault)) {
+      if (!session) throw new Error(translateCurrent("auth.signInFirst"));
+      if (!isEncryptedStorageMode(session.user.storage_mode)) {
+        throw new Error(translateCurrent("auth.plainMigrationRequired"));
+      }
+      if (!hasEncryptedVault(session.vault)) {
         throw new Error(translateCurrent("auth.signInFirst"));
       }
       try {
@@ -1198,7 +1244,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async () => {
       await settlePendingRestore();
       const session = sessionRef.current;
-      if (!session || !hasEncryptedVault(session.vault)) {
+      if (!session) throw new Error(translateCurrent("auth.signInFirst"));
+      if (!isEncryptedStorageMode(session.user.storage_mode)) {
+        throw new Error(translateCurrent("auth.plainMigrationRequired"));
+      }
+      if (!hasEncryptedVault(session.vault)) {
         throw new Error(translateCurrent("auth.signInFirst"));
       }
       try {
@@ -1267,10 +1317,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await settlePendingRestore();
       const session = sessionRef.current;
       if (!session) throw new Error(translateCurrent("auth.signInFirst"));
+      if (
+        !isEncryptedStorageMode(session.user.storage_mode) ||
+        (session.vault && !hasEncryptedVault(session.vault))
+      ) {
+        throw new Error(translateCurrent("auth.plainMigrationRequired"));
+      }
       const vault = session.vault;
       if (!hasEncryptedVault(vault)) {
-        setAuthStatus("unlocked");
-        return;
+        throw new Error(translateCurrent("auth.encryptedNoVault"));
       }
 
       // An unlock is starting: a lock in flight may no longer apply.
@@ -1416,19 +1471,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const lock = useCallback(async () => {
     const epoch = lifecycleEpoch.current;
     const current = () => epochIsCurrent(epoch, lifecycleEpoch.current);
-    const encrypted = sessionRef.current?.user.storage_mode === "encrypted";
     lockLocally();
-    if (encrypted) {
-      // "Lock" means ask next time, so drop the saved key. The automatic
-      // unlock setting stays on for the unlock after this one.
-      await forgetQuickDevice().catch(() => undefined);
-      // An unlock that started while the keystore was busy owns the state now:
-      // do not refresh over it, and never call api.lock behind its back.
-      if (!current()) return;
-      await refreshQuickUnlock();
-      if (!current()) return;
-    }
-    if (!encrypted) return;
+    // "Lock" means ask next time, so drop the saved key. The automatic
+    // unlock setting stays on for the unlock after this one.
+    await forgetQuickDevice().catch(() => undefined);
+    // An unlock that started while the keystore was busy owns the state now:
+    // do not refresh over it, and never call api.lock behind its back.
+    if (!current()) return;
+    await refreshQuickUnlock();
     if (!current()) return;
     try {
       await api.lock();
@@ -1473,17 +1523,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   /**
    * Enter the app on the stored session when the server is unreachable.
    *
-   * A plain account opens its inbox. An encrypted one opens locally when the
-   * device key can verify the vault; the server check stays pending until a
-   * request gets through again. Only when nothing local can open it does it
-   * fall back to the locked unlock screen, where password/PIN/biometric unlock
-   * works locally and is confirmed with the server on reconnect.
+   * An encrypted account opens locally when the device key can verify the
+   * vault; the server check stays pending until a request gets through again.
+   * Only when nothing local can open it does it fall back to the locked unlock
+   * screen, where password/PIN/biometric unlock works locally and is confirmed
+   * with the server on reconnect. A legacy plain session is refused without
+   * being opened or wiped.
    */
   const continueOffline = useCallback(async () => {
     const result = await enterOfflineSession();
     if (result === "no-session") {
       setRestoreError(null);
       setAuthStatus("signed_out");
+      return;
+    }
+    if (result === "legacy") {
+      setRestoreError(translateCurrent("auth.plainMigrationRequired"));
+      setAuthStatus("restore_failed");
       return;
     }
     if (result === "no-vault") {
@@ -1524,7 +1580,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       status,
       user,
       serverUrl,
-      storageMode: user?.storage_mode ?? null,
+      storageMode: isEncryptedStorageMode(user?.storage_mode) ? "encrypted" : null,
       kekSource,
       quickUnlock,
       restoreError,

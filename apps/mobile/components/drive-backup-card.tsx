@@ -53,7 +53,7 @@ export function DriveBackupCard({
 }) {
   const { user, storageMode } = useAuth();
   const userId = user?.id;
-  if (!userId || !storageMode || storageMode === "plain") return null;
+  if (!userId || storageMode !== "encrypted") return null;
   return (
     <AccountDriveCard
       key={userId}

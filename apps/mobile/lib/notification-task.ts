@@ -68,7 +68,7 @@ async function prepareHeadlessVault(): Promise<boolean> {
     if (!session || !server) return false;
     setApiBaseUrl(server);
     setApiToken(session.token);
-    if (session.user.storage_mode !== "encrypted") return true;
+    if (session.user.storage_mode !== "encrypted") return false;
 
     const vault = session.vault;
     if (!vault || vault.mode !== "encrypted") return false;

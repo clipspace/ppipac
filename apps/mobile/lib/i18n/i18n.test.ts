@@ -84,6 +84,60 @@ describe("dictionary completeness", () => {
     }
   });
 
+  it("removed every plain storage option and keeps legacy migration copy in every locale", () => {
+    const removed = [
+      "auth.plainModeNote",
+      "auth.storageExplain",
+      "auth.storagePlainOption",
+      "auth.storagePlainHint",
+      "auth.plain",
+      "auth.registerPlainNote",
+      "auth.storageModeLabel",
+      "auth.registerEncryptedNote",
+      "auth.noEncryptionAtRest",
+      "settings.plainTitle",
+      "settings.plainBody",
+      "settings.vaultPlainBody",
+      "settings.value.plainStorage",
+      "settings.account.plainWarning",
+      "settings.account.plainNotice",
+      "status.vaultPlain",
+      "status.plainBody",
+      "details.plainStorage",
+      "details.plainWarning",
+      "err.plainModeUnsupported",
+      "settings.backupDrive.plainTitle",
+      "settings.backupDrive.plainBody",
+      "settings.backupDrive.error.plainMode",
+      "backup.server.error.plainMode",
+    ] as const;
+    const added = [
+      "auth.plainMigrationRequired",
+      "entry.storageUnsupported",
+      "err.encryptedRequired",
+      "settings.backupDrive.error.storageRequired",
+      "backup.server.error.storageRequired",
+    ] as const;
+    for (const locale of SUPPORTED_LOCALES) {
+      const dictionary = (dictionaries[locale] ?? {}) as Record<string, string>;
+      for (const key of removed) {
+        expect(dictionary[key], `${locale} ${key}`).toBeUndefined();
+      }
+      for (const key of added) {
+        expect(dictionary[key]?.trim(), `${locale} ${key}`).toBeTruthy();
+      }
+    }
+    expect(dictionaries.cs?.["auth.plainMigrationRequired"]).not.toBe(
+      dictionaries.en?.["auth.plainMigrationRequired"],
+    );
+    expect(dictionaries.en?.["auth.plainMigrationRequired"]).toContain(
+      "unencrypted storage",
+    );
+    expect(dictionaries.en?.["err.encryptedRequired"]).toContain(
+      "Encrypted storage is required",
+    );
+  });
+
   it("ships friendly playback error copy in every locale", () => {
     const keys = [
       "playback.error.offline",

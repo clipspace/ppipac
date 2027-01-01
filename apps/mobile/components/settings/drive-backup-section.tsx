@@ -55,7 +55,6 @@ import {
   isAbortError,
   isDriveLockedError,
   isDriveNotConnectedError,
-  isPlainModeError,
   isReconnectCode,
   isSafeDriveAuthUrl,
   parseDriveCallbackParams,
@@ -79,6 +78,7 @@ import {
 import { formatFullTimestamp } from "@/lib/format";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { requestServerBackupRefresh } from "@/lib/server-backup-refresh";
+import { isLegacyStorageError } from "@/lib/storage-mode";
 import { colors } from "@/lib/theme";
 
 const DRIVE_DETAIL_RETURN = "ppipac://settings";
@@ -176,7 +176,6 @@ function AccountDriveBackupSection() {
   const [loadErrorKey, setLoadErrorKey] = useState<TranslationKey | null>(
     null,
   );
-  const [plainBlocked, setPlainBlocked] = useState(false);
 
   const [connectBusy, setConnectBusy] = useState(false);
   const [authPending, setAuthPending] = useState(false);
@@ -252,13 +251,6 @@ function AccountDriveBackupSection() {
 
   const loadStatus = useCallback(
     async (options: { signal?: AbortSignal; silent?: boolean } = {}) => {
-      if (auth.storageMode === "plain") {
-        setPlainBlocked(true);
-        setStatus(null);
-        setLoadErrorKey(null);
-        setLoadState("ready");
-        return;
-      }
       const gate = gateRef.current;
       const ticket = gate.startPoll();
       if (!ticket) return;
@@ -267,7 +259,6 @@ function AccountDriveBackupSection() {
         const next = await api.driveBackupStatus(options.signal);
         if (!gate.finishPoll(ticket) || options.signal?.aborted) return;
         setStatus(next);
-        setPlainBlocked(false);
         setLoadErrorKey(null);
         setLoadState("ready");
         if (next.connected && authPendingRef.current) {
@@ -286,20 +277,13 @@ function AccountDriveBackupSection() {
         ) {
           return;
         }
-        if (isPlainModeError(cause)) {
-          setPlainBlocked(true);
-          setStatus(null);
-          setLoadErrorKey(null);
-          setLoadState("ready");
-          return;
-        }
         if (!options.silent) {
           setLoadErrorKey(driveErrorKeyFor(cause));
           setLoadState("error");
         }
       }
     },
-    [announceConnected, auth.storageMode, setPending],
+    [announceConnected, setPending],
   );
 
   const refreshStatus = useCallback(() => {
@@ -332,14 +316,6 @@ function AccountDriveBackupSection() {
         isAbortError(cause) ||
         !aliveRef.current
       ) {
-        return;
-      }
-      if (isPlainModeError(cause)) {
-        setPlainBlocked(true);
-        setStatus(null);
-        setLoadState("ready");
-        setListState("idle");
-        setListOpen(false);
         return;
       }
       setListErrorKey(driveErrorKeyFor(cause));
@@ -478,12 +454,10 @@ function AccountDriveBackupSection() {
       setPending(true);
     } catch (cause) {
       if (!aliveRef.current) return;
-      if (isPlainModeError(cause)) {
-        setPlainBlocked(true);
-        setStatus(null);
-        setLoadErrorKey(null);
-        setLoadState("ready");
-      } else if (isApiError(cause) && cause.code === "drive_not_configured") {
+      if (
+        (isApiError(cause) && cause.code === "drive_not_configured") ||
+        isLegacyStorageError(cause)
+      ) {
         refreshStatus();
       }
       showSnack(tRef.current(driveErrorKeyFor(cause)), "error");
@@ -565,19 +539,13 @@ function AccountDriveBackupSection() {
       }
     } catch (cause) {
       if (stopped() || isAbortError(cause)) return;
-      if (isPlainModeError(cause)) {
-        setPlainBlocked(true);
-        setStatus(null);
-        setLoadErrorKey(null);
-        setLoadState("ready");
-      }
       const key = isDriveLockedError(cause)
         ? "settings.backupDrive.error.locked"
         : isDriveNotConnectedError(cause)
           ? "settings.backupDrive.error.notConnected"
           : driveErrorKeyFor(cause);
       showSnack(tRef.current(key), "error");
-      if (!isPlainModeError(cause)) refreshStatus();
+      refreshStatus();
     } finally {
       if (runAbortRef.current === controller) runAbortRef.current = null;
       if (aliveRef.current) setRunBusy(false);
@@ -606,12 +574,6 @@ function AccountDriveBackupSection() {
     } catch (cause) {
       if (!aliveRef.current) return;
       if (gate.finishAction(action)) setStatus(previous);
-      if (isPlainModeError(cause)) {
-        setPlainBlocked(true);
-        setStatus(null);
-        setLoadErrorKey(null);
-        setLoadState("ready");
-      }
       showSnack(
         offloadErrorText(cause, locale, tRef.current) ??
           tRef.current(driveErrorKeyFor(cause)),
@@ -789,7 +751,6 @@ function AccountDriveBackupSection() {
       const next = await api.driveBackupDisconnect(removeFiles, discard);
       if (!aliveRef.current) return;
       if (gate.finishAction(action)) setStatus(next);
-      setPlainBlocked(false);
       setLoadErrorKey(null);
       setLoadState("ready");
       clearList();
@@ -807,12 +768,6 @@ function AccountDriveBackupSection() {
         askAboutOnlyOnDrive(only, removeFiles);
         return;
       }
-      if (isPlainModeError(cause)) {
-        setPlainBlocked(true);
-        setStatus(null);
-        setLoadErrorKey(null);
-        setLoadState("ready");
-      }
       showSnack(tRef.current(driveErrorKeyFor(cause)), "error");
     } finally {
       if (aliveRef.current) setDisconnectBusy(false);
@@ -828,7 +783,6 @@ function AccountDriveBackupSection() {
     if (listState === "idle" || listState === "error") void loadBackups();
   }
 
-  const isPlain = auth.storageMode === "plain" || plainBlocked;
   const locked = auth.status === "locked";
   const now = new Date();
   const lastBackupText = status?.last_backup_at
@@ -901,18 +855,7 @@ function AccountDriveBackupSection() {
         </Notice>
       ) : null}
 
-      {isPlain ? (
-        <Notice tone="warn">
-          <View style={styles.noticeCopy}>
-            <AppText variant="label" color={colors.ink}>
-              {t("settings.backupDrive.plainTitle")}
-            </AppText>
-            <AppText variant="meta" color={colors.ink}>
-              {t("settings.backupDrive.plainBody")}
-            </AppText>
-          </View>
-        </Notice>
-      ) : loadState === "loading" ? (
+      {loadState === "loading" ? (
         <View
           style={styles.card}
           accessibilityLabel={t("settings.backupDrive.loading")}
@@ -1417,7 +1360,7 @@ function AccountDriveBackupSection() {
         </View>
       ) : null}
 
-      {!isPlain && loadState === "ready" && status?.configured &&
+      {loadState === "ready" && status?.configured &&
       !status.disconnecting ? (
         <DriveRestoreSection
           connected={status.connected}

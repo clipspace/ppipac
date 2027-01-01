@@ -63,7 +63,6 @@ export function AccountSection() {
   }, []);
 
   const quick = auth.quickUnlock;
-  const plain = auth.storageMode === "plain";
 
   function openQuickPinSheet() {
     setQuickError(null);
@@ -176,17 +175,7 @@ export function AccountSection() {
 
       <View style={styles.preferenceGroup}>
         <AppText variant="label">{t("auth.storageHeading")}</AppText>
-        {plain ? (
-          <>
-            <AppText variant="body">{t("settings.value.plainStorage")}</AppText>
-            <AppText variant="meta">
-              {t("settings.account.plainWarning")}
-            </AppText>
-            <Notice tone="warn">
-              {t("settings.account.plainNotice")}
-            </Notice>
-          </>
-        ) : auth.status === "unlocked" ? (
+        {auth.status === "unlocked" ? (
           <RowList>
             <SettingsRow
               label={t("settings.account.lockNow")}
@@ -200,7 +189,7 @@ export function AccountSection() {
         )}
       </View>
 
-      {plain || auth.status === "unlocked" ? (
+      {auth.status === "unlocked" ? (
         <View style={styles.preferenceGroup}>
           <AppText variant="label">{t("secret.title")}</AppText>
           <RowList>
@@ -239,80 +228,78 @@ export function AccountSection() {
         />
       ) : null}
 
-      {auth.storageMode === "encrypted" ? (
-        <View style={styles.preferenceGroup}>
-          <AppText variant="label">{t("settings.account.quickUnlock")}</AppText>
-          <AppText variant="micro" color={colors.moss}>
-            {quickStatus}
-          </AppText>
-          <RowList>
+      <View style={styles.preferenceGroup}>
+        <AppText variant="label">{t("settings.account.quickUnlock")}</AppText>
+        <AppText variant="micro" color={colors.moss}>
+          {quickStatus}
+        </AppText>
+        <RowList>
+          <SettingsRow
+            label={t("settings.account.automaticUnlock")}
+            value={
+              quickBusy === "device"
+                ? t("settings.value.saving")
+                : quick === null
+                  ? undefined
+                  : quick.auto
+                    ? t("settings.value.on")
+                    : t("settings.value.off")
+            }
+            onPress={() => void toggleAutomaticUnlock()}
+          />
+          <SettingsRow
+            label={t("settings.account.quickPin")}
+            value={
+              quick?.pin ? t("settings.value.on") : t("settings.value.off")
+            }
+            onPress={openQuickPinSheet}
+          />
+          {quick?.pin ? (
             <SettingsRow
-              label={t("settings.account.automaticUnlock")}
-              value={
-                quickBusy === "device"
-                  ? t("settings.value.saving")
-                  : quick === null
-                    ? undefined
-                    : quick.auto
-                      ? t("settings.value.on")
-                      : t("settings.value.off")
-              }
-              onPress={() => void toggleAutomaticUnlock()}
+              label={t("settings.account.turnOffQuickPin")}
+              danger
+              onPress={() => {
+                if (quickBusy) return;
+                setQuickError(null);
+                void auth.disableQuickUnlock("pin").catch((cause: unknown) => {
+                  setQuickError(
+                    cause instanceof Error
+                      ? cause.message
+                      : t("settings.account.removePinFailed"),
+                  );
+                });
+              }}
             />
-            <SettingsRow
-              label={t("settings.account.quickPin")}
-              value={
-                quick?.pin ? t("settings.value.on") : t("settings.value.off")
-              }
-              onPress={openQuickPinSheet}
-            />
-            {quick?.pin ? (
-              <SettingsRow
-                label={t("settings.account.turnOffQuickPin")}
-                danger
-                onPress={() => {
-                  if (quickBusy) return;
-                  setQuickError(null);
-                  void auth.disableQuickUnlock("pin").catch((cause: unknown) => {
-                    setQuickError(
-                      cause instanceof Error
-                        ? cause.message
-                        : t("settings.account.removePinFailed"),
-                    );
-                  });
-                }}
-              />
-            ) : null}
-            {deviceUnlock.available ? (
-              <SettingsRow
-                label={deviceUnlockLabel(deviceUnlock.label)}
-                value={
-                  quickBusy === "bio"
-                    ? t("settings.value.waiting")
-                    : quick?.bio
-                      ? t("settings.value.on")
-                      : t("settings.value.off")
-                }
-                onPress={() => void toggleDeviceUnlock()}
-              />
-            ) : null}
-          </RowList>
-          {deviceUnlock.available ? null : (
-            <AppText variant="micro" color={colors.moss}>
-              {t("settings.account.deviceUnlockHint")}
-            </AppText>
-          )}
-          {quickError && !quickSheetOpen ? (
-            <AppText
-              variant="micro"
-              color={colors.danger}
-              accessibilityLiveRegion="polite"
-            >
-              {quickError}
-            </AppText>
           ) : null}
-        </View>
-      ) : null}
+          {deviceUnlock.available ? (
+            <SettingsRow
+              label={deviceUnlockLabel(deviceUnlock.label)}
+              value={
+                quickBusy === "bio"
+                  ? t("settings.value.waiting")
+                  : quick?.bio
+                    ? t("settings.value.on")
+                    : t("settings.value.off")
+              }
+              onPress={() => void toggleDeviceUnlock()}
+            />
+          ) : null}
+        </RowList>
+        {deviceUnlock.available ? null : (
+          <AppText variant="micro" color={colors.moss}>
+            {t("settings.account.deviceUnlockHint")}
+          </AppText>
+        )}
+        {quickError && !quickSheetOpen ? (
+          <AppText
+            variant="micro"
+            color={colors.danger}
+            accessibilityLiveRegion="polite"
+          >
+            {quickError}
+          </AppText>
+        ) : null}
+      </View>
 
       <Sheet
         visible={quickSheetOpen}

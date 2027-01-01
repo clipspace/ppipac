@@ -101,7 +101,6 @@ export default function SettingsScreen() {
 
   const state: SettingsSectionState = {
     accountStatus: auth.status,
-    storageMode: auth.storageMode,
     accountCount: accounts.length,
     appearanceName: appearance.name,
     paletteName: appearanceOverridesPalette(appearance.id)

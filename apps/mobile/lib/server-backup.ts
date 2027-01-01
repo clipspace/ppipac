@@ -23,7 +23,6 @@ export interface ServerBackupStatus {
   drive_connected: boolean;
   can_move: boolean;
   vault_locked?: boolean;
-  plain_mode?: boolean;
 }
 
 export interface MoveServerBackupsResult {
@@ -117,9 +116,6 @@ export function normalizeServerBackupStatus(
     ...(typeof record.vault_locked === "boolean"
       ? { vault_locked: record.vault_locked }
       : {}),
-    ...(typeof record.plain_mode === "boolean"
-      ? { plain_mode: record.plain_mode }
-      : {}),
   };
 }
 
@@ -153,13 +149,12 @@ export function normalizeDeleteServerBackupsResult(
  * - `connect` when Drive is configured but not connected yet (start OAuth);
  * - `move` when the server reports the archive can be moved now;
  * - `unlock` when only the locked vault stands in the way;
- * - `blocked` for plain storage, unconfigured Drive or a server that says no.
+ * - `blocked` for unconfigured Drive or a server that says no.
  */
 export function serverBackupActionMode(
   status: ServerBackupStatus,
 ): ServerBackupActionMode {
   if (!status.pending) return "blocked";
-  if (status.plain_mode) return "blocked";
   if (!status.drive_configured) return "blocked";
   if (status.vault_locked) return "unlock";
   if (!status.drive_connected) return "connect";
@@ -171,7 +166,6 @@ export function serverBackupBlockReasonKey(
   status: ServerBackupStatus,
 ): TranslationKey | null {
   if (!status.pending) return null;
-  if (status.plain_mode) return "backup.server.error.plainMode";
   if (!status.drive_configured) return "backup.server.error.driveNotConfigured";
   if (status.vault_locked) return "backup.server.error.vaultLocked";
   if (!status.drive_connected) return "backup.server.error.driveNotConnected";
@@ -193,8 +187,10 @@ const SERVER_BACKUP_ERROR_KEYS: Record<string, TranslationKey> = {
   drive_not_connected: "backup.server.error.driveNotConnected",
   vault_locked: "backup.server.error.vaultLocked",
   locked: "backup.server.error.vaultLocked",
-  plain_mode_unsupported: "backup.server.error.plainMode",
-  plain_mode: "backup.server.error.plainMode",
+  encrypted_required: "backup.server.error.storageRequired",
+  plain_mode_unsupported: "backup.server.error.storageRequired",
+  plain_mode: "backup.server.error.storageRequired",
+  storage_mode_unsupported: "backup.server.error.storageRequired",
   upload_failed: "backup.server.error.uploadFailed",
   drive_upload_failed: "backup.server.error.uploadFailed",
   verify_failed: "backup.server.error.verifyFailed",

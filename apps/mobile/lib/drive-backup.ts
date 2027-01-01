@@ -128,7 +128,10 @@ export function driveErrorCode(error: unknown): string | null {
 
 const DRIVE_ERROR_KEYS: Record<string, TranslationKey> = {
   drive_not_configured: "settings.backupDrive.error.notConfigured",
-  plain_mode_unsupported: "settings.backupDrive.error.plainMode",
+  encrypted_required: "settings.backupDrive.error.storageRequired",
+  plain_mode: "settings.backupDrive.error.storageRequired",
+  plain_mode_unsupported: "settings.backupDrive.error.storageRequired",
+  storage_mode_unsupported: "settings.backupDrive.error.storageRequired",
   reconnect_required: "settings.backupDrive.error.reconnect",
   google_reconnect_required: "settings.backupDrive.error.reconnect",
   invalid_grant: "settings.backupDrive.error.reconnect",
@@ -160,10 +163,6 @@ export function driveErrorKeyFor(error: unknown): TranslationKey {
     return driveErrorKey(error.code);
   }
   return driveErrorKey(null);
-}
-
-export function isPlainModeError(error: unknown): boolean {
-  return isApiError(error) && error.code === "plain_mode_unsupported";
 }
 
 export function isDriveLockedError(error: unknown): boolean {

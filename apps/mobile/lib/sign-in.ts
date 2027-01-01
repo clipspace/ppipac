@@ -19,8 +19,8 @@ export type SignInFailureStage = "vault" | "server";
 
 /**
  * The steps a password sign-in actually waits on, in the order `signIn`
- * awaits them. A plain account skips the vault steps; a PIN-wrapped vault
- * skips the server unlock, which happens on the unlock screen instead.
+ * awaits them. A PIN-wrapped vault skips the server unlock, which happens on
+ * the unlock screen instead.
  */
 export type SignInStep = "signing_in" | "opening_vault" | "unlocking_server";
 

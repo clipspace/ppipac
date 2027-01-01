@@ -78,11 +78,9 @@ export function StatusStrip({ compact = false }: { compact?: boolean }) {
   const [locking, setLocking] = useState(false);
 
   const vault =
-    auth.storageMode === "plain"
-      ? t("status.vaultPlain")
-      : auth.status === "unlocked"
-        ? t("status.vaultOpen")
-        : t("status.vaultLocked");
+    auth.status === "unlocked"
+      ? t("status.vaultOpen")
+      : t("status.vaultLocked");
   const whatsappUi = whatsappUiState(realtime.whatsapp);
   const whatsappDevice =
     realtime.pairingDeviceLabel ?? pairingDeviceLabel(realtime.whatsapp);
@@ -204,34 +202,28 @@ export function StatusStrip({ compact = false }: { compact?: boolean }) {
               <Shape filled={auth.status === "unlocked" ? "full" : "none"} />
               <AppText variant="body">{t("status.vault")}</AppText>
               <AppText variant="meta" color={colors.moss}>
-                {auth.storageMode === "plain"
-                  ? t("settings.value.plainStorage")
-                  : vault}
+                {vault}
               </AppText>
             </View>
             <AppText variant="meta">
-              {auth.storageMode === "plain"
-                ? t("status.plainBody")
-                : auth.status === "unlocked"
-                  ? t("status.unlockedBody")
-                  : t("status.lockedBody")}
+              {auth.status === "unlocked"
+                ? t("status.unlockedBody")
+                : t("status.lockedBody")}
             </AppText>
-            {auth.storageMode === "encrypted" ? (
-              auth.status === "unlocked" ? (
-                <TextButton onPress={lockNow} disabled={locking}>
-                  {locking ? t("status.locking") : t("nav.lockNow")}
-                </TextButton>
-              ) : (
-                <TextButton
-                  onPress={() => {
-                    close();
-                    router.replace("/(auth)/unlock");
-                  }}
-                >
-                  {t("auth.unlock")}
-                </TextButton>
-              )
-            ) : null}
+            {auth.status === "unlocked" ? (
+              <TextButton onPress={lockNow} disabled={locking}>
+                {locking ? t("status.locking") : t("nav.lockNow")}
+              </TextButton>
+            ) : (
+              <TextButton
+                onPress={() => {
+                  close();
+                  router.replace("/(auth)/unlock");
+                }}
+              >
+                {t("auth.unlock")}
+              </TextButton>
+            )}
           </View>
 
           <Rule />

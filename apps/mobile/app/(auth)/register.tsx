@@ -2,14 +2,11 @@ import { useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
 import { isApiError } from "@ppipac/client-core";
-import type { StorageMode } from "@ppipac/contracts";
-
 import { AuthShell } from "@/components/auth-shell";
 import { AppText } from "@/components/ui/app-text";
 import { Button, TextButton } from "@/components/ui/button";
-import { Field, Segmented } from "@/components/ui/field";
+import { Field } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
-import { Rule } from "@/components/ui/rule";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
@@ -22,7 +19,6 @@ export default function RegisterScreen() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
-  const [mode, setMode] = useState<StorageMode>("encrypted");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -56,7 +52,7 @@ export default function RegisterScreen() {
         setError(t("auth.usernameTaken"));
         return;
       }
-      await auth.registerAccount({ username, password, mode });
+      await auth.registerAccount({ username, password });
     } catch (cause) {
       if (isApiError(cause) && cause.status === 409) {
         setError(t("auth.usernameTaken"));
@@ -127,35 +123,7 @@ export default function RegisterScreen() {
         editable={!busy}
       />
 
-      <View style={styles.modeBlock}>
-        <Rule />
-        <AppText variant="body" style={styles.modeTitle}>
-          {t("auth.storageHeading")}
-        </AppText>
-        <AppText variant="meta" color={colors.moss}>
-          {mode === "encrypted"
-            ? t("auth.registerEncryptedNote")
-            : t("auth.registerPlainNote")}
-        </AppText>
-        <Segmented
-          label={t("auth.storageModeLabel")}
-          value={mode}
-          onChange={(next) => {
-            setMode(next);
-            setError(null);
-          }}
-          options={[
-            { value: "encrypted", label: t("auth.encrypted") },
-            { value: "plain", label: t("auth.plain") },
-          ]}
-        />
-      </View>
-
-      {mode === "plain" ? (
-        <Notice tone="warn">{t("auth.noEncryptionAtRest")}</Notice>
-      ) : (
-        <AppText variant="micro">{t("auth.noRecovery")}</AppText>
-      )}
+      <AppText variant="micro">{t("auth.noRecovery")}</AppText>
 
       {error ? <Notice tone="danger">{error}</Notice> : null}
 
@@ -169,9 +137,4 @@ export default function RegisterScreen() {
 
 const styles = StyleSheet.create({
   inline: { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" },
-  modeBlock: { gap: 10, marginTop: 4 },
-  modeTitle: { marginTop: 4 },
-  strength: { flexDirection: "row", alignItems: "center", gap: 10 },
-  meter: { flexDirection: "row", gap: 3, flex: 1 },
-  meterPart: { flex: 1, height: 4 },
 });

@@ -34,6 +34,11 @@ const state = vi.hoisted(() => ({
     version: number;
     mode: string;
   } | null,
+  loginUserMode: "encrypted" as "encrypted" | "plain" | "unknown",
+  loginError: null as unknown,
+  registerUserMode: "encrypted" as "encrypted" | "plain" | "unknown",
+  registerBody: null as Record<string, unknown> | null,
+  storedSession: null as Record<string, unknown> | null,
   token: null as string | null,
   written: [] as unknown[],
   holdForget: false,
@@ -44,10 +49,27 @@ vi.mock("./api", () => ({
   api: {
     login: vi.fn(async () => {
       state.events.push("login");
+      if (state.loginError) throw state.loginError;
       return {
         token: "tok-fresh",
-        user: { id: "u1", username: "alice", storage_mode: "encrypted" },
+        user: {
+          id: "u1",
+          username: "alice",
+          storage_mode: state.loginUserMode,
+        },
         vault: state.loginVault,
+      };
+    }),
+    register: vi.fn(async (body: Record<string, unknown>) => {
+      state.events.push("register");
+      state.registerBody = body;
+      return {
+        token: "tok-new",
+        user: {
+          id: "u2",
+          username: body.username,
+          storage_mode: state.registerUserMode,
+        },
       };
     }),
     unlock: vi.fn(async () => {
@@ -180,7 +202,7 @@ vi.mock("./reply-confirmation", () => ({
 vi.mock("./settings", () => ({
   clearSession: vi.fn(),
   loadServerUrl: vi.fn(async () => "http://server.test"),
-  readSession: vi.fn(async () => null),
+  readSession: vi.fn(async () => state.storedSession),
   saveServerUrl: vi.fn(),
   writeSession: vi.fn(async (session: unknown) => {
     state.written.push(session);
@@ -200,7 +222,23 @@ vi.mock("@ppipac/client-core", () => {
     isApiError: (error: unknown) =>
       Boolean(error && typeof error === "object" && "status" in error),
     bytesToBase64: (bytes: Uint8Array) => Buffer.from(bytes).toString("base64"),
-    createVault: vi.fn(),
+    createVault: vi.fn(async () => ({
+      vault: {
+        version: 1,
+        mode: "encrypted",
+        kdf: {
+          algo: "argon2id",
+          kek_source: "password",
+          salt_b64: "c2FsdA==",
+          m_cost: 1,
+          t_cost: 1,
+          p_cost: 1,
+        },
+        wrapped_dek_b64: "d3JhcA==",
+        verifier_b64: "dmVy",
+      },
+      dek: new Uint8Array(32),
+    })),
     kdfNeedsRefresh: () => false,
     pinMeetsMinimum: () => true,
     rewrapVault: vi.fn(),
@@ -216,7 +254,9 @@ vi.mock("@ppipac/client-core", () => {
   };
 });
 
+import { createVault } from "@ppipac/client-core";
 import { AuthProvider, useAuth } from "./auth";
+import { clearSession } from "./settings";
 import { isSignInError } from "./sign-in";
 import { BIO_PROMPT_TIMEOUT_MS } from "./startup";
 
@@ -244,10 +284,21 @@ beforeEach(() => {
   state.vaultOpenFails = false;
   state.kekSource = "password";
   state.loginVault = { version: 1, mode: "encrypted" };
+  state.loginUserMode = "encrypted";
+  state.loginError = null;
+  state.registerUserMode = "encrypted";
+  state.registerBody = null;
+  state.storedSession = null;
   state.token = null;
   state.written.length = 0;
   state.holdForget = false;
   state.releaseForget = null;
+  vi.mocked(createVault).mockClear();
+  vi.mocked(clearSession).mockClear();
+  vi.mocked(api.session).mockClear();
+  vi.mocked(api.unlock).mockClear();
+  vi.mocked(api.login).mockClear();
+  vi.mocked(api.register).mockClear();
   cacheMocks.clearLinkPreviewCaches.mockClear();
   cacheMocks.purgeMediaCache.mockClear();
   cacheMocks.resetCustomEmojiPaletteForAccountChange.mockClear();
@@ -485,5 +536,100 @@ describe("session teardown caches", () => {
     ).toHaveBeenCalled();
     expect(cacheMocks.clearNativeAllNotifications).toHaveBeenCalled();
     expect(cacheMocks.clearPendingNotifications).toHaveBeenCalled();
+  });
+});
+
+describe("encrypted-only account creation", () => {
+  it("always creates and sends an encrypted vault", async () => {
+    const auth = captureAuth();
+
+    await auth.registerAccount({ username: "bob", password: "correct horse" });
+
+    expect(state.registerBody).toMatchObject({
+      username: "bob",
+      password: "correct horse",
+      storage_mode: "encrypted",
+    });
+    expect(state.registerBody?.vault).toMatchObject({ mode: "encrypted" });
+    expect(vi.mocked(createVault)).toHaveBeenCalledWith(
+      "bob",
+      "correct horse",
+      undefined,
+      "password",
+    );
+    expect(state.events).toContain("unlock");
+    expect(state.events).not.toContain("token:null");
+  });
+
+  it("refuses a server that answers with a legacy plain account", async () => {
+    const auth = captureAuth();
+    state.registerUserMode = "plain";
+
+    await expect(
+      auth.registerAccount({ username: "bob", password: "correct horse" }),
+    ).rejects.toThrow(/old unencrypted storage/i);
+    expect(state.written).toHaveLength(0);
+  });
+});
+
+describe("legacy plain accounts are refused", () => {
+  it("rejects a plain login response without adopting the session", async () => {
+    const auth = captureAuth();
+    state.loginUserMode = "plain";
+    state.loginVault = { version: 1, mode: "plain" };
+
+    await expect(
+      auth.signIn("alice", "correct horse"),
+    ).rejects.toThrow(/old unencrypted storage/i);
+    expect(state.events).toContain("token:null");
+    expect(state.written).toHaveLength(0);
+    expect(state.events).not.toContain("unlock");
+  });
+
+  it("maps the server's encrypted_required rejection to friendly copy", async () => {
+    const auth = captureAuth();
+    state.loginError = Object.assign(new Error("encryption required"), {
+      status: 400,
+      code: "encrypted_required",
+    });
+
+    await expect(
+      auth.signIn("alice", "correct horse"),
+    ).rejects.toThrow(/old unencrypted storage/i);
+    expect(state.written).toHaveLength(0);
+  });
+
+  it("refuses a stored plain account without opening or clearing it", async () => {
+    state.storedSession = {
+      token: "tok-legacy",
+      user: { id: "u1", username: "alice", storage_mode: "plain" },
+      vault: { version: 1, mode: "plain" },
+      serverUrl: "http://server.test",
+    };
+    const auth = captureAuth();
+
+    await auth.retryRestore();
+
+    expect(api.session).not.toHaveBeenCalled();
+    expect(api.unlock).not.toHaveBeenCalled();
+    expect(clearSession).not.toHaveBeenCalled();
+    expect(state.written).toHaveLength(0);
+  });
+
+  it("refuses a stored plain vault without wiping the device", async () => {
+    state.storedSession = {
+      token: "tok-legacy",
+      user: { id: "u1", username: "alice", storage_mode: "encrypted" },
+      vault: { version: 1, mode: "plain" },
+      serverUrl: "http://server.test",
+    };
+    const auth = captureAuth();
+
+    await auth.retryRestore();
+
+    expect(api.session).not.toHaveBeenCalled();
+    expect(api.unlock).not.toHaveBeenCalled();
+    expect(clearSession).not.toHaveBeenCalled();
+    expect(state.written).toHaveLength(0);
   });
 });

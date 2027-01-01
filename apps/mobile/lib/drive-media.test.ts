@@ -126,13 +126,19 @@ describe("chat list card", () => {
     }
   });
 
-  it("stays hidden while loading, after Not now, and in plain mode", () => {
+  it("stays hidden while loading, after Not now, and for non-encrypted accounts", () => {
     expect(shouldShowDriveCard(null, context)).toBe(false);
     expect(
       shouldShowDriveCard(fresh, { ...context, dismissedThisSession: true }),
     ).toBe(false);
     expect(
       shouldShowDriveCard(fresh, { ...context, storageMode: "plain" }),
+    ).toBe(false);
+    expect(
+      shouldShowDriveCard(fresh, { ...context, storageMode: "unknown" }),
+    ).toBe(false);
+    expect(
+      shouldShowDriveCard(fresh, { ...context, storageMode: null }),
     ).toBe(false);
   });
 

@@ -13,7 +13,6 @@ import {
   isAbortError,
   isDriveLockedError,
   isDriveNotConnectedError,
-  isPlainModeError,
   isReconnectCode,
   isSafeDriveAuthUrl,
   normalizeDriveBackupList,
@@ -123,9 +122,16 @@ describe("Drive error mappings", () => {
     expect(driveErrorKey("drive_not_configured")).toBe(
       "settings.backupDrive.error.notConfigured",
     );
-    expect(driveErrorKey("plain_mode_unsupported")).toBe(
-      "settings.backupDrive.error.plainMode",
-    );
+    for (const code of [
+      "encrypted_required",
+      "plain_mode",
+      "plain_mode_unsupported",
+      "storage_mode_unsupported",
+    ]) {
+      expect(driveErrorKey(code)).toBe(
+        "settings.backupDrive.error.storageRequired",
+      );
+    }
     expect(driveErrorKey("reconnect_required")).toBe(
       "settings.backupDrive.error.reconnect",
     );
@@ -194,7 +200,7 @@ describe("Drive error mappings", () => {
     );
   });
 
-  it("recognizes reconnect, plain, locked, disconnected and abort errors", () => {
+  it("recognizes reconnect, locked, disconnected and abort errors", () => {
     expect(isReconnectCode("reconnect_required")).toBe(true);
     expect(isReconnectCode("google_reconnect_required")).toBe(true);
     expect(isReconnectCode("invalid_grant")).toBe(true);
@@ -202,9 +208,6 @@ describe("Drive error mappings", () => {
     expect(isReconnectCode("drive_upload_failed")).toBe(false);
     expect(isReconnectCode(null)).toBe(false);
 
-    expect(
-      isPlainModeError(new ApiError(403, "plain_mode_unsupported", "plain")),
-    ).toBe(true);
     expect(isDriveLockedError(new ApiError(423, "locked", "locked"))).toBe(true);
     expect(isDriveLockedError(new ApiError(423, "vault_locked", "x"))).toBe(
       true,

@@ -18,6 +18,7 @@ import {
   type DriveStatus,
 } from "./drive-media";
 import type { TranslationKey } from "./i18n";
+import { isLegacyStorageError } from "./storage-mode";
 
 /* --------------------------------------------------------------- types */
 
@@ -254,12 +255,11 @@ export function parseRestoreBackups(
 export function isRestoreUnsupported(error: unknown): boolean {
   const record = asRecord(error) ?? (error instanceof Error ? error : null);
   const status = (record as { status?: unknown } | null)?.status;
-  const code = (record as { code?: unknown } | null)?.code;
   return (
     status === 404 ||
     status === 405 ||
     status === 501 ||
-    code === "plain_mode_unsupported"
+    isLegacyStorageError(error)
   );
 }
 

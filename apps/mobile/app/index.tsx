@@ -25,6 +25,8 @@ export default function Entry() {
     : null;
   const pendingShare =
     auth.status === "unlocked" && shareIntent.hasShareIntent;
+  const storageMigration =
+    auth.restoreError === t("auth.plainMigrationRequired");
 
   const decision = decideAuthRoute(auth.status, "entry", pathname, {
     pendingShare,
@@ -57,7 +59,7 @@ export default function Entry() {
             ppipac
           </AppText>
           <AppText variant="title" style={styles.title}>
-            {t("entry.serverUnreachable")}
+            {t(storageMigration ? "entry.storageUnsupported" : "entry.serverUnreachable")}
           </AppText>
           <AppText variant="body" color={colors.moss} style={styles.body}>
             {auth.restoreError ?? t("entry.checkAddress")}
@@ -66,8 +68,10 @@ export default function Entry() {
 
         <View style={styles.actions}>
           {shareNotice ? <Notice tone="plain">{shareNotice}</Notice> : null}
-          <Notice tone="plain">{t("entry.cachedChats")}</Notice>
-          {auth.hasStoredSession ? (
+          {!storageMigration ? (
+            <Notice tone="plain">{t("entry.cachedChats")}</Notice>
+          ) : null}
+          {!storageMigration && auth.hasStoredSession ? (
             <Button
               variant="signal"
               onPress={auth.continueOffline}

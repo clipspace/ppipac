@@ -317,11 +317,9 @@ export function DetailsSheet({
       ? whatsappStatus
       : t("details.notLinked");
   const storageLabel =
-    auth.storageMode === "plain"
-      ? t("details.plainStorage")
-      : auth.status === "unlocked"
-        ? t("details.encryptedUnlocked")
-        : t("details.encryptedLocked");
+    auth.status === "unlocked"
+      ? t("details.encryptedUnlocked")
+      : t("details.encryptedLocked");
 
   const isGroup = chat?.kind === "group";
   const memberCount = participants.length;
@@ -932,11 +930,7 @@ export function DetailsSheet({
 
             <Section title={t("details.sectionVault")}>
               <InfoLine>{storageLabel}</InfoLine>
-              {auth.storageMode === "plain" ? (
-                <InfoLine>{t("details.plainWarning")}</InfoLine>
-              ) : null}
-              {auth.storageMode === "encrypted" &&
-              auth.status === "unlocked" ? (
+              {auth.status === "unlocked" ? (
                 <RowList>
                   <SettingsRow
                     icon="lock"

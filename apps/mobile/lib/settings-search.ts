@@ -37,7 +37,6 @@ export const SECTION_ROW_KEYS: Record<
 > = {
   account: [
     "auth.storageHeading",
-    { label: "Plain storage" },
     { label: "Lock now" },
     { label: "Quick unlock" },
     { label: "Automatic unlock" },
@@ -198,7 +197,6 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
     "fingerprint",
     "face",
     "storage",
-    "plain",
     "encrypted",
     "password",
     "security",

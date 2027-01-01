@@ -609,8 +609,11 @@ export function describeError(error: unknown): string {
         return translateCurrent("err.pollClosed");
       case "already_voted":
         return translateCurrent("err.alreadyVoted");
+      case "encrypted_required":
+      case "plain_mode":
       case "plain_mode_unsupported":
-        return translateCurrent("err.plainModeUnsupported");
+      case "storage_mode_unsupported":
+        return translateCurrent("err.encryptedRequired");
       case "index_building":
         return translateCurrent("err.indexBuilding");
       case "not_audio":
@@ -705,7 +708,9 @@ export const api = {
 
   /* ------------------------------------------------------------------ auth */
 
-  register: (body: RegisterRequest): Promise<AuthResponse> =>
+  register: (
+    body: Extract<RegisterRequest, { storage_mode: "encrypted" }>,
+  ): Promise<AuthResponse> =>
     clientFor(baseUrl ?? "").post<AuthResponse>(`${API}/auth/register`, body),
 
   /**

@@ -276,7 +276,7 @@ export function shouldShowDriveCard(
   context: { storageMode: string | null; dismissedThisSession: boolean },
 ): boolean {
   if (!status || context.dismissedThisSession) return false;
-  if (context.storageMode === "plain") return false;
+  if (context.storageMode !== "encrypted") return false;
   return (
     status.configured &&
     !status.connected &&

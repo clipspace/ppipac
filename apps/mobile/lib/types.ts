@@ -584,7 +584,7 @@ export interface PairingCode {
 
 export type SyncPhase = "idle" | "syncing" | "live" | "offline";
 
-export type VaultState = "locked" | "unlocked" | "plain";
+export type VaultState = "locked" | "unlocked";
 
 export interface UploadAsset {
   uri: string;

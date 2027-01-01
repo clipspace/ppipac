@@ -26,7 +26,6 @@ function state(
 ): SettingsSectionState {
   return {
     accountStatus: "unlocked",
-    storageMode: "encrypted",
     accountCount: 2,
     appearanceName: "ppipac",
     paletteName: "Graphite",
@@ -130,6 +129,11 @@ describe("settings search", () => {
 
   it("returns an empty list when nothing matches", () => {
     expect(ids("zzzz-nothing")).toEqual([]);
+  });
+
+  it("no longer offers plain storage in search", () => {
+    expect(ids("plain")).not.toContain("account");
+    expect(ids("plain storage")).toEqual([]);
   });
 
   it("splits tokens without accents or punctuation requirements", () => {

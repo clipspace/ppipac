@@ -85,8 +85,6 @@ export const it: Record<TranslationKey, string> = {
     "3–64 caratteri. Lettere, numeri, punti, trattini e underscore.",
   "auth.encryptedModeNote":
     "I messaggi sono cifrati a riposo. La password dell'account sblocca la cassaforte; non c'è un PIN separato.",
-  "auth.plainModeNote":
-    "Questo account memorizza i messaggi senza cifratura. Chiunque abbia accesso ai file del server può leggerli.",
   "auth.signInAgainVault":
     "Accedi di nuovo per recuperare la cassaforte.",
   "auth.noVaultInTab":
@@ -117,17 +115,11 @@ export const it: Record<TranslationKey, string> = {
   "auth.alreadySetUp":
     "Questo server è già configurato. Reindirizzamento all'accesso…",
   "auth.storageQuestion": "Scegli come questo server memorizza i messaggi.",
-  "auth.storageExplain":
-    "La modalità cifrata protegge il contenuto salvato. La modalità non cifrata lo salva senza protezione.",
   "auth.storageEncryptedAtRest": "Cifrato a riposo",
   "auth.storageEncryptedHint":
     "La password dell'account deriva la chiave su questo dispositivo. Non c'è un PIN separato né recupero se la dimentichi.",
-  "auth.storagePlainOption": "Non cifrato",
-  "auth.storagePlainHint":
-    "Chiunque possa leggere i file del server può leggere i tuoi messaggi. Nulla è bloccato.",
   "auth.storageHeading": "Archiviazione",
   "auth.encrypted": "Cifrato",
-  "auth.plain": "Non cifrato",
 
   "nav.conversations": "Conversazioni",
   "nav.sources": "Sorgenti",
@@ -285,15 +277,10 @@ export const it: Record<TranslationKey, string> = {
     "Chi ruba la cassaforte può provare password deboli offline. Una password più lunga o alcune parole non correlate è più sicuro.",
   "settings.noPasswordRecovery":
     "Non c'è recupero della password. Perderla significa perdere il contenuto cifrato.",
-  "settings.plainTitle": "Questo account memorizza i messaggi senza cifratura.",
-  "settings.plainBody":
-    "Chiunque possa leggere i file o i backup del server può leggere i tuoi messaggi e media. È stata una scelta esplicita alla registrazione, non un ripiego.",
   "settings.vaultLockedBody":
     "La cassaforte è bloccata. Lettura e invio restano non disponibili finché non la sblocchi con la password.",
   "settings.vaultUnlockedBody":
     "La cassaforte è sbloccata. Bloccare scarta subito la chiave del server; il contenuto in sospeso diventa illeggibile fino al prossimo sblocco.",
-  "settings.vaultPlainBody":
-    "Gli account in modalità non cifrata sono sempre sbloccati. Non c'è una chiave della cassaforte da scartare.",
   "settings.autoLockNote":
     "Dopo questi minuti di inattività la cassaforte si blocca sul server e nei client web, mobile e desktop. 0 disattiva il blocco per inattività; il pulsante di blocco blocca comunque subito.",
   "settings.legalAndSource": "Note legali e sorgente",
@@ -634,10 +621,6 @@ export const it: Record<TranslationKey, string> = {
   "auth.usernameTaken": "Nome utente già in uso.",
   "auth.serverUnreachableShort": "Server irraggiungibile.",
   "auth.accountNotCreated": "Account non creato.",
-  "auth.registerEncryptedNote": "Cifrato sul tuo server. La password lo sblocca.",
-  "auth.registerPlainNote": "Non cifrato. Chiunque abbia i file del server può leggerlo.",
-  "auth.storageModeLabel": "Modalità di archiviazione",
-  "auth.noEncryptionAtRest": "Nessuna cifratura a riposo.",
   "auth.noRecovery": "Nessun recupero se perdi la password.",
   "auth.keyDerivedOnDevice": "La chiave viene derivata su questo dispositivo.",
   "auth.yourPassword": "La tua password",
@@ -687,6 +670,7 @@ export const it: Record<TranslationKey, string> = {
   "auth.chooseServerFirst": "Scegli prima un server.",
   "auth.unexpectedResponse": "Il server ha inviato una risposta inattesa.",
   "auth.encryptedNoVault": "Questo account cifrato non ha una cassaforte sul server.",
+  "auth.plainMigrationRequired": "This account still uses the old unencrypted storage. It cannot be opened until the server owner migrates it to encrypted storage. Local data on this device has not been changed.",
   "auth.vaultPinMin": "Il PIN della cassaforte deve avere almeno 6 caratteri.",
   "auth.signInFirst": "Accedi prima.",
   "auth.savedKeyRejected": "Il server non ha accettato la chiave salvata. Sblocca con la tua password.",
@@ -877,7 +861,6 @@ export const it: Record<TranslationKey, string> = {
   "settings.searchClear": "Cancella la ricerca nelle impostazioni",
   "settings.searchNoMatchTitle": "Nessuna impostazione corrisponde",
   "settings.searchNoMatchBody": "Niente nelle Impostazioni corrisponde a “{query}”. Prova con una parola più corta o diversa.",
-  "settings.value.plainStorage": "Archiviazione non cifrata",
   "settings.value.locked": "Bloccato",
   "settings.value.unlocked": "Sbloccato",
   "settings.value.noAccounts": "Nessun account",
@@ -984,8 +967,6 @@ export const it: Record<TranslationKey, string> = {
   "settings.account.deviceUnlockHint": "Imposta un blocco schermo (PIN, sequenza, impronta o volto) per usare lo sblocco dispositivo. Il PIN rapido funziona senza.",
   "settings.account.lockNow": "Blocca ora",
   "settings.account.lockedNote": "Bloccato. Il PIN non lascia mai questo dispositivo.",
-  "settings.account.plainWarning": "Chiunque possa leggere i file del server può leggere i tuoi messaggi.",
-  "settings.account.plainNotice": "La modalità non cifrata è una scelta deliberata. In questa build non è disponibile il passaggio all'archiviazione cifrata.",
   "settings.account.displayName": "Nome visualizzato",
   "settings.account.displayNameHint": "Gli altri vedono questo nome nelle chat ppipac. Lascia vuoto per mostrare il nome di accesso.",
   "settings.account.displayNameSave": "Salva nome",
@@ -1424,7 +1405,6 @@ export const it: Record<TranslationKey, string> = {
   "status.vaultSegment": "Cassaforte {vault}",
   "status.syncSegment": "Sincronizzazione {sync}",
   "status.vault": "Cassaforte",
-  "status.vaultPlain": "Non cifrata",
   "status.vaultOpen": "Aperta",
   "status.vaultLocked": "Bloccata",
   "status.stateConnected": "Connesso",
@@ -1440,7 +1420,6 @@ export const it: Record<TranslationKey, string> = {
   "status.whatsappState": "WhatsApp {state}",
   "status.title": "Stato",
   "status.closeA11y": "Chiudi stato",
-  "status.plainBody": "I messaggi sono archiviati senza cifratura. Chiunque possa leggere i file del server può leggerli.",
   "status.unlockedBody": "Il server detiene la chiave finché la cassaforte è aperta. Bloccala quando te ne vai.",
   "status.lockedBody": "Bloccata. Sbloccala per leggere e inviare messaggi.",
   "status.locking": "Blocco in corso…",
@@ -1539,6 +1518,7 @@ export const it: Record<TranslationKey, string> = {
   "boot.openingShare": "Apertura della tua condivisione…",
   "entry.serverUnreachable": "Server non raggiungibile.",
   "entry.checkAddress": "Controlla l'indirizzo e la connessione.",
+  "entry.storageUnsupported": "Encrypted storage required",
   "entry.cachedChats": "Le chat in cache restano. I messaggi restano nascosti fino allo sblocco.",
   "entry.continueOffline": "Continua offline",
   "entry.continueOfflineA11y": "Apri l'app offline con le conversazioni in cache",
@@ -1657,7 +1637,6 @@ export const it: Record<TranslationKey, string> = {
   "details.wallpaperPickFailed": "Non è stato possibile selezionare l'immagine.",
   "details.conversation": "Conversazione",
   "details.notLinked": "Non collegato a un account",
-  "details.plainStorage": "Archiviazione non cifrata",
   "details.encryptedUnlocked": "Cifrato a riposo · sbloccato",
   "details.encryptedLocked": "Cifrato a riposo · bloccato",
   "details.membersTab": "Membri {count}",
@@ -1705,7 +1684,6 @@ export const it: Record<TranslationKey, string> = {
   "details.sectionSource": "Sorgente",
   "details.manageAccounts": "Gestisci account",
   "details.sectionVault": "Cassaforte",
-  "details.plainWarning": "Chiunque possa leggere i file del server può leggere questi messaggi.",
   "details.lockNow": "Blocca ora",
   "details.lockTitle": "Bloccare la cassaforte ora?",
   "details.lockBody": "I messaggi restano illeggibili finché non sblocchi di nuovo.",
@@ -1878,7 +1856,7 @@ export const it: Record<TranslationKey, string> = {
   "err.bridgeUnavailable": "Il bridge per questa sorgente non è raggiungibile.",
   "err.pollClosed": "Quel sondaggio è chiuso.",
   "err.alreadyVoted": "Hai già votato in questo sondaggio.",
-  "err.plainModeUnsupported": "Gli account bridge richiedono archiviazione cifrata. Questo account è in modalità non cifrata.",
+  "err.encryptedRequired": "Encrypted storage is required. This account or server needs to be migrated first.",
   "err.indexBuilding": "La ricerca è ancora in fase di indicizzazione. Riprova tra un momento.",
   "err.sessionEnded": "La tua sessione è terminata. Accedi di nuovo.",
   "err.forbidden": "Questa azione non è consentita su questo account.",
@@ -2640,8 +2618,6 @@ export const it: Record<TranslationKey, string> = {
   "settings.backupDrive.loadError": "Impossibile caricare lo stato del backup su Google Drive.",
   "settings.backupDrive.notConfiguredTitle": "Il backup su Google Drive non è ancora configurato sul server",
   "settings.backupDrive.notConfiguredBody": "Un amministratore deve registrare un'app OAuth Google e impostare GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET e BACKUP_TOKEN_KEY sul server prima che tu possa collegare Drive. GOOGLE_REDIRECT_URI è facoltativo e per impostazione predefinita punta all'URL /api/v1/backup/drive/callback del server.",
-  "settings.backupDrive.plainTitle": "I backup cifrati richiedono una cassaforte cifrata",
-  "settings.backupDrive.plainBody": "Questo account usa l'archiviazione non cifrata, quindi il backup su Google Drive non è disponibile. I backup cifrati richiedono un account con una cassaforte cifrata.",
   "settings.backupDrive.lockedNote": "Sblocca la cassaforte ppipac per eseguire un backup ora. Anche i backup automatici riprendono dopo lo sblocco.",
   "settings.backupDrive.connect": "Connetti Google Drive",
   "settings.backupDrive.connecting": "Apertura di Google…",
@@ -2725,7 +2701,7 @@ export const it: Record<TranslationKey, string> = {
   "settings.backupDrive.loadBackupsError": "Impossibile caricare i backup da Google Drive.",
   "settings.backupDrive.noBackups": "Non ci sono ancora backup nel tuo Google Drive.",
   "settings.backupDrive.error.notConfigured": "Il backup su Google Drive non è ancora configurato su questo server.",
-  "settings.backupDrive.error.plainMode": "Il backup su Google Drive è disponibile solo per le cassaforti cifrate.",
+  "settings.backupDrive.error.storageRequired": "Google Drive backup needs an encrypted vault. Update the server or sign in again.",
   "settings.backupDrive.error.reconnect": "Google Drive deve essere riconnesso. Connetti di nuovo Google Drive.",
   "settings.backupDrive.error.locked": "Sblocca prima la cassaforte ppipac, poi riprova il backup.",
   "settings.backupDrive.error.notConnected": "Connetti prima Google Drive.",
@@ -2909,7 +2885,7 @@ export const it: Record<TranslationKey, string> = {
   "backup.server.error.driveNotConfigured": "Google Drive backup is not configured on this server yet. You can only delete the server backup.",
   "backup.server.error.driveNotConnected": "Connect Google Drive first, then try moving the backup again.",
   "backup.server.error.vaultLocked": "Unlock the ppipac vault first, then try again.",
-  "backup.server.error.plainMode": "Google Drive backup is only available for encrypted vaults. This server backup can only be deleted.",
+  "backup.server.error.storageRequired": "Google Drive backup needs an encrypted vault. Update the server or sign in again. This server backup can only be deleted.",
   "backup.server.error.uploadFailed": "The backup could not be uploaded to Google Drive. Nothing was deleted; try again.",
   "backup.server.error.verifyFailed": "The uploaded backup could not be verified. Nothing was deleted; try again.",
   "backup.server.error.noPending": "There is no server backup left to move.",

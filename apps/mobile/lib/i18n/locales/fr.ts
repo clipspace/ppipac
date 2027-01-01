@@ -86,8 +86,6 @@ export const fr: Record<TranslationKey, string> = {
     "3–64 caractères. Lettres, chiffres, points, tirets et traits de soulignement.",
   "auth.encryptedModeNote":
     "Les messages sont chiffrés au repos. Le mot de passe du compte déverrouille le coffre ; il n'y a pas de PIN séparé.",
-  "auth.plainModeNote":
-    "Ce compte stocke les messages sans chiffrement. Toute personne ayant accès aux fichiers du serveur peut les lire.",
   "auth.signInAgainVault":
     "Reconnectez-vous pour récupérer votre coffre.",
   "auth.noVaultInTab":
@@ -119,17 +117,11 @@ export const fr: Record<TranslationKey, string> = {
   "auth.alreadySetUp":
     "Ce serveur est déjà configuré. Redirection vers la connexion…",
   "auth.storageQuestion": "Choisissez comment ce serveur stocke les messages.",
-  "auth.storageExplain":
-    "Le mode chiffré protège le contenu stocké. Le mode non chiffré le stocke sans protection.",
   "auth.storageEncryptedAtRest": "Chiffré au repos",
   "auth.storageEncryptedHint":
     "Le mot de passe du compte dérive la clé sur cet appareil. Il n'y a pas de PIN séparé ni de récupération en cas d'oubli.",
-  "auth.storagePlainOption": "Non chiffré",
-  "auth.storagePlainHint":
-    "Toute personne pouvant lire les fichiers du serveur peut lire vos messages. Rien n'est verrouillé.",
   "auth.storageHeading": "Stockage",
   "auth.encrypted": "Chiffré",
-  "auth.plain": "Non chiffré",
 
   "nav.conversations": "Conversations",
   "nav.sources": "Sources",
@@ -286,15 +278,10 @@ export const fr: Record<TranslationKey, string> = {
     "Quiconque vole le coffre peut tester un mot de passe faible hors ligne. Un mot de passe plus long ou quelques mots sans rapport est plus sûr.",
   "settings.noPasswordRecovery":
     "Il n'y a pas de récupération de mot de passe. Le perdre, c'est perdre le contenu chiffré.",
-  "settings.plainTitle": "Ce compte stocke les messages sans chiffrement.",
-  "settings.plainBody":
-    "Toute personne pouvant lire les fichiers ou les sauvegardes du serveur peut lire vos messages et médias. C'était un choix explicite à l'inscription, pas un pis-aller.",
   "settings.vaultLockedBody":
     "Le coffre est verrouillé. La lecture et l'envoi restent indisponibles jusqu'à ce que vous le déverrouilliez avec votre mot de passe.",
   "settings.vaultUnlockedBody":
     "Le coffre est déverrouillé. Le verrouillage supprime immédiatement la clé du serveur ; le contenu en attente devient illisible jusqu'au prochain déverrouillage.",
-  "settings.vaultPlainBody":
-    "Les comptes en mode non chiffré sont toujours déverrouillés. Il n'y a pas de clé de coffre à supprimer.",
   "settings.autoLockNote":
     "Après ce nombre de minutes sans activité, le coffre se verrouille sur le serveur et dans les clients web, mobile et bureau. 0 désactive le verrouillage d'inactivité ; le bouton de verrouillage verrouille toujours immédiatement.",
   "settings.legalAndSource": "Mentions légales et source",
@@ -635,10 +622,6 @@ export const fr: Record<TranslationKey, string> = {
   "auth.usernameTaken": "Nom d'utilisateur déjà pris.",
   "auth.serverUnreachableShort": "Serveur injoignable.",
   "auth.accountNotCreated": "Compte non créé.",
-  "auth.registerEncryptedNote": "Chiffré sur votre serveur. Le mot de passe permet de le déverrouiller.",
-  "auth.registerPlainNote": "Non chiffré. Toute personne ayant accès aux fichiers du serveur peut le lire.",
-  "auth.storageModeLabel": "Mode de stockage",
-  "auth.noEncryptionAtRest": "Aucun chiffrement au repos.",
   "auth.noRecovery": "Aucune récupération possible en cas de perte du mot de passe.",
   "auth.keyDerivedOnDevice": "La clé est dérivée sur cet appareil.",
   "auth.yourPassword": "Votre mot de passe",
@@ -688,6 +671,7 @@ export const fr: Record<TranslationKey, string> = {
   "auth.chooseServerFirst": "Choisissez d'abord un serveur.",
   "auth.unexpectedResponse": "Le serveur a envoyé une réponse inattendue.",
   "auth.encryptedNoVault": "Ce compte chiffré n'a pas de coffre sur le serveur.",
+  "auth.plainMigrationRequired": "This account still uses the old unencrypted storage. It cannot be opened until the server owner migrates it to encrypted storage. Local data on this device has not been changed.",
   "auth.vaultPinMin": "Le PIN du coffre doit comporter au moins 6 caractères.",
   "auth.signInFirst": "Connectez-vous d'abord.",
   "auth.savedKeyRejected": "Le serveur n'a pas accepté la clé enregistrée. Déverrouillez avec votre mot de passe.",
@@ -878,7 +862,6 @@ export const fr: Record<TranslationKey, string> = {
   "settings.searchClear": "Effacer la recherche dans les réglages",
   "settings.searchNoMatchTitle": "Aucun réglage correspondant",
   "settings.searchNoMatchBody": "Rien dans les Réglages ne correspond à « {query} ». Essayez un mot plus court ou différent.",
-  "settings.value.plainStorage": "Stockage non chiffré",
   "settings.value.locked": "Verrouillé",
   "settings.value.unlocked": "Déverrouillé",
   "settings.value.noAccounts": "Aucun compte",
@@ -985,8 +968,6 @@ export const fr: Record<TranslationKey, string> = {
   "settings.account.deviceUnlockHint": "Définissez un verrouillage d'écran (PIN, schéma, empreinte ou visage) pour utiliser le déverrouillage de l'appareil. Le PIN rapide fonctionne sans.",
   "settings.account.lockNow": "Verrouiller maintenant",
   "settings.account.lockedNote": "Verrouillé. Le PIN ne quitte jamais cet appareil.",
-  "settings.account.plainWarning": "Toute personne pouvant lire les fichiers du serveur peut lire vos messages.",
-  "settings.account.plainNotice": "Le mode non chiffré est un choix délibéré. Passer à un stockage chiffré n'est pas proposé dans cette version.",
   "settings.account.displayName": "Nom affiché",
   "settings.account.displayNameHint": "Les autres voient ce nom dans les discussions ppipac. Laissez le champ vide pour afficher votre identifiant.",
   "settings.account.displayNameSave": "Enregistrer le nom",
@@ -1425,7 +1406,6 @@ export const fr: Record<TranslationKey, string> = {
   "status.vaultSegment": "Coffre {vault}",
   "status.syncSegment": "Synchronisation {sync}",
   "status.vault": "Coffre",
-  "status.vaultPlain": "Non chiffré",
   "status.vaultOpen": "Ouvert",
   "status.vaultLocked": "Verrouillé",
   "status.stateConnected": "Connecté",
@@ -1441,7 +1421,6 @@ export const fr: Record<TranslationKey, string> = {
   "status.whatsappState": "WhatsApp {state}",
   "status.title": "État",
   "status.closeA11y": "Fermer le panneau d'état",
-  "status.plainBody": "Les messages sont stockés sans chiffrement. Quiconque peut lire les fichiers du serveur peut les lire.",
   "status.unlockedBody": "Le serveur détient la clé tant que le coffre est déverrouillé. Verrouillez-le quand vous partez.",
   "status.lockedBody": "Verrouillé. Déverrouillez pour lire et envoyer des messages.",
   "status.locking": "Verrouillage…",
@@ -1540,6 +1519,7 @@ export const fr: Record<TranslationKey, string> = {
   "boot.openingShare": "Ouverture de votre partage…",
   "entry.serverUnreachable": "Serveur injoignable.",
   "entry.checkAddress": "Vérifiez l'adresse et la connexion.",
+  "entry.storageUnsupported": "Encrypted storage required",
   "entry.cachedChats": "Les conversations en cache sont conservées. Les messages restent masqués jusqu'au déverrouillage.",
   "entry.continueOffline": "Continuer hors ligne",
   "entry.continueOfflineA11y": "Ouvrir l'application hors ligne avec les conversations en cache",
@@ -1658,7 +1638,6 @@ export const fr: Record<TranslationKey, string> = {
   "details.wallpaperPickFailed": "L'image n'a pas pu être sélectionnée.",
   "details.conversation": "Conversation",
   "details.notLinked": "Non lié à un compte",
-  "details.plainStorage": "Stockage non chiffré",
   "details.encryptedUnlocked": "Chiffré au repos · déverrouillé",
   "details.encryptedLocked": "Chiffré au repos · verrouillé",
   "details.membersTab": "Membres {count}",
@@ -1706,7 +1685,6 @@ export const fr: Record<TranslationKey, string> = {
   "details.sectionSource": "Source",
   "details.manageAccounts": "Gérer les comptes",
   "details.sectionVault": "Coffre",
-  "details.plainWarning": "Toute personne pouvant lire les fichiers du serveur peut lire ces messages.",
   "details.lockNow": "Verrouiller maintenant",
   "details.lockTitle": "Verrouiller le coffre maintenant ?",
   "details.lockBody": "Les messages restent illisibles jusqu'à ce que vous déverrouilliez à nouveau.",
@@ -1879,7 +1857,7 @@ export const fr: Record<TranslationKey, string> = {
   "err.bridgeUnavailable": "Le pont de cette source est injoignable.",
   "err.pollClosed": "Ce sondage est clos.",
   "err.alreadyVoted": "Vous avez déjà voté dans ce sondage.",
-  "err.plainModeUnsupported": "Les comptes via pont nécessitent un stockage chiffré. Ce compte est en mode non chiffré.",
+  "err.encryptedRequired": "Encrypted storage is required. This account or server needs to be migrated first.",
   "err.indexBuilding": "La recherche est encore en cours d'indexation. Réessayez dans un instant.",
   "err.sessionEnded": "Votre session a expiré. Reconnectez-vous.",
   "err.forbidden": "Cette action n'est pas autorisée sur ce compte.",
@@ -2641,8 +2619,6 @@ export const fr: Record<TranslationKey, string> = {
   "settings.backupDrive.loadError": "Impossible de charger l'état de la sauvegarde Google Drive.",
   "settings.backupDrive.notConfiguredTitle": "La sauvegarde Google Drive n'est pas encore configurée sur le serveur",
   "settings.backupDrive.notConfiguredBody": "Un administrateur doit enregistrer une application OAuth Google et définir GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET et BACKUP_TOKEN_KEY sur le serveur avant que vous puissiez connecter Drive. GOOGLE_REDIRECT_URI est facultatif et pointe par défaut vers l'URL /api/v1/backup/drive/callback du serveur.",
-  "settings.backupDrive.plainTitle": "Les sauvegardes chiffrées nécessitent un coffre chiffré",
-  "settings.backupDrive.plainBody": "Ce compte utilise un stockage non chiffré, la sauvegarde Google Drive n'est donc pas disponible. Les sauvegardes chiffrées exigent un compte doté d'un coffre chiffré.",
   "settings.backupDrive.lockedNote": "Déverrouillez le coffre ppipac pour lancer une sauvegarde maintenant. Les sauvegardes automatiques reprennent aussi après le déverrouillage.",
   "settings.backupDrive.connect": "Connecter Google Drive",
   "settings.backupDrive.connecting": "Ouverture de Google…",
@@ -2726,7 +2702,7 @@ export const fr: Record<TranslationKey, string> = {
   "settings.backupDrive.loadBackupsError": "Impossible de charger les sauvegardes depuis Google Drive.",
   "settings.backupDrive.noBackups": "Aucune sauvegarde dans votre Google Drive pour l'instant.",
   "settings.backupDrive.error.notConfigured": "La sauvegarde Google Drive n'est pas encore configurée sur ce serveur.",
-  "settings.backupDrive.error.plainMode": "La sauvegarde Google Drive n'est disponible que pour les coffres chiffrés.",
+  "settings.backupDrive.error.storageRequired": "Google Drive backup needs an encrypted vault. Update the server or sign in again.",
   "settings.backupDrive.error.reconnect": "Google Drive doit être reconnecté. Reconnectez Google Drive.",
   "settings.backupDrive.error.locked": "Déverrouillez d'abord le coffre ppipac, puis réessayez la sauvegarde.",
   "settings.backupDrive.error.notConnected": "Connectez d'abord Google Drive.",
@@ -2910,7 +2886,7 @@ export const fr: Record<TranslationKey, string> = {
   "backup.server.error.driveNotConfigured": "Google Drive backup is not configured on this server yet. You can only delete the server backup.",
   "backup.server.error.driveNotConnected": "Connect Google Drive first, then try moving the backup again.",
   "backup.server.error.vaultLocked": "Unlock the ppipac vault first, then try again.",
-  "backup.server.error.plainMode": "Google Drive backup is only available for encrypted vaults. This server backup can only be deleted.",
+  "backup.server.error.storageRequired": "Google Drive backup needs an encrypted vault. Update the server or sign in again. This server backup can only be deleted.",
   "backup.server.error.uploadFailed": "The backup could not be uploaded to Google Drive. Nothing was deleted; try again.",
   "backup.server.error.verifyFailed": "The uploaded backup could not be verified. Nothing was deleted; try again.",
   "backup.server.error.noPending": "There is no server backup left to move.",

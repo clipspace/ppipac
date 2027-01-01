@@ -83,8 +83,6 @@ export const de: Record<TranslationKey, string> = {
     "3–64 Zeichen. Buchstaben, Zahlen, Punkte, Bindestriche und Unterstriche.",
   "auth.encryptedModeNote":
     "Nachrichten werden im Ruhezustand verschlüsselt. Das Kontopasswort entsperrt den Tresor; eine separate PIN gibt es nicht.",
-  "auth.plainModeNote":
-    "Dieses Konto speichert Nachrichten unverschlüsselt. Wer Zugriff auf die Serverdateien hat, kann sie lesen.",
   "auth.signInAgainVault":
     "Melde dich erneut an, um deinen Tresor zu laden.",
   "auth.noVaultInTab":
@@ -116,17 +114,11 @@ export const de: Record<TranslationKey, string> = {
   "auth.alreadySetUp":
     "Dieser Server ist bereits eingerichtet. Weiterleitung zur Anmeldung…",
   "auth.storageQuestion": "Wähle, wie dieser Server Nachrichten speichert.",
-  "auth.storageExplain":
-    "Der verschlüsselte Modus schützt gespeicherte Inhalte. Der unverschlüsselte Modus speichert sie ohne Schutz.",
   "auth.storageEncryptedAtRest": "Verschlüsselt im Ruhezustand",
   "auth.storageEncryptedHint":
     "Dein Kontopasswort leitet den Schlüssel auf diesem Gerät ab. Es gibt keine separate PIN und keine Wiederherstellung, wenn du sie vergisst.",
-  "auth.storagePlainOption": "Unverschlüsselt",
-  "auth.storagePlainHint":
-    "Wer die Serverdateien lesen kann, kann deine Nachrichten lesen. Nichts ist gesperrt.",
   "auth.storageHeading": "Speicher",
   "auth.encrypted": "Verschlüsselt",
-  "auth.plain": "Unverschlüsselt",
 
   "nav.conversations": "Gespräche",
   "nav.sources": "Quellen",
@@ -282,15 +274,10 @@ export const de: Record<TranslationKey, string> = {
     "Wer den Tresor stiehlt, kann ein schwaches Passwort offline durchprobieren. Ein längeres Passwort oder ein paar unzusammenhängende Wörter ist sicherer.",
   "settings.noPasswordRecovery":
     "Es gibt keine Passwortwiederherstellung. Geht das Passwort verloren, ist der verschlüsselte Inhalt verloren.",
-  "settings.plainTitle": "Dieses Konto speichert Nachrichten ohne Verschlüsselung.",
-  "settings.plainBody":
-    "Wer die Serverdateien oder Sicherungen lesen kann, kann deine Nachrichten und Medien lesen. Das war eine ausdrückliche Wahl bei der Registrierung, kein Notbehelf.",
   "settings.vaultLockedBody":
     "Der Tresor ist gesperrt. Lesen und Senden bleiben nicht verfügbar, bis du mit deinem Passwort entsperrst.",
   "settings.vaultUnlockedBody":
     "Der Tresor ist entsperrt. Sperren verwirft den Serverschlüssel sofort; ausstehende Inhalte werden bis zur nächsten Entsperrung unlesbar.",
-  "settings.vaultPlainBody":
-    "Konten im unverschlüsselten Modus sind immer entsperrt. Es gibt keinen Tresorschlüssel zum Verwerfen.",
   "settings.autoLockNote":
     "Nach so vielen Minuten ohne Aktivität sperrt sich der Tresor auf dem Server und in den Web-, Mobil- und Desktop-Clients. 0 schaltet die Leerlaufsperre aus; die Sperrtaste sperrt weiterhin sofort.",
   "settings.legalAndSource": "Rechtliches und Quelle",
@@ -629,10 +616,6 @@ export const de: Record<TranslationKey, string> = {
   "auth.usernameTaken": "Benutzername ist bereits vergeben.",
   "auth.serverUnreachableShort": "Server nicht erreichbar.",
   "auth.accountNotCreated": "Konto nicht erstellt.",
-  "auth.registerEncryptedNote": "Verschlüsselt auf deinem Server. Das Passwort entsperrt den Tresor.",
-  "auth.registerPlainNote": "Unverschlüsselt. Wer die Serverdateien lesen kann, kann die Nachrichten lesen.",
-  "auth.storageModeLabel": "Speichermodus",
-  "auth.noEncryptionAtRest": "Keine Verschlüsselung im Ruhezustand.",
   "auth.noRecovery": "Keine Wiederherstellung, wenn das Passwort verloren geht.",
   "auth.keyDerivedOnDevice": "Der Schlüssel wird auf diesem Gerät abgeleitet.",
   "auth.yourPassword": "Dein Passwort",
@@ -682,6 +665,7 @@ export const de: Record<TranslationKey, string> = {
   "auth.chooseServerFirst": "Wähle zuerst einen Server.",
   "auth.unexpectedResponse": "Der Server hat eine unerwartete Antwort gesendet.",
   "auth.encryptedNoVault": "Dieses verschlüsselte Konto hat keinen Tresor auf dem Server.",
+  "auth.plainMigrationRequired": "This account still uses the old unencrypted storage. It cannot be opened until the server owner migrates it to encrypted storage. Local data on this device has not been changed.",
   "auth.vaultPinMin": "Die Tresor-PIN muss mindestens 6 Zeichen lang sein.",
   "auth.signInFirst": "Melde dich zuerst an.",
   "auth.savedKeyRejected": "Der Server hat den gespeicherten Schlüssel nicht akzeptiert. Entsperre mit deinem Passwort.",
@@ -872,7 +856,6 @@ export const de: Record<TranslationKey, string> = {
   "settings.searchClear": "Einstellungssuche löschen",
   "settings.searchNoMatchTitle": "Keine passenden Einstellungen",
   "settings.searchNoMatchBody": "Nichts in den Einstellungen passt zu „{query}“. Versuche ein kürzeres oder anderes Wort.",
-  "settings.value.plainStorage": "Unverschlüsselter Speicher",
   "settings.value.locked": "Gesperrt",
   "settings.value.unlocked": "Entsperrt",
   "settings.value.noAccounts": "Keine Konten",
@@ -979,8 +962,6 @@ export const de: Record<TranslationKey, string> = {
   "settings.account.deviceUnlockHint": "Richte eine Bildschirmsperre ein (PIN, Muster, Fingerabdruck oder Gesicht), um die Geräteentsperrung zu nutzen. Die Schnell-PIN funktioniert auch ohne.",
   "settings.account.lockNow": "Jetzt sperren",
   "settings.account.lockedNote": "Gesperrt. Die PIN verlässt dieses Gerät nie.",
-  "settings.account.plainWarning": "Wer die Serverdateien lesen kann, kann deine Nachrichten lesen.",
-  "settings.account.plainNotice": "Der unverschlüsselte Modus ist eine bewusste Wahl. Ein Wechsel zu verschlüsseltem Speicher wird in diesem Build nicht angeboten.",
   "settings.account.displayName": "Anzeigename",
   "settings.account.displayNameHint": "Diesen Namen sehen andere in ppipac-Chats. Bleibt das Feld leer, wird dein Anmeldename angezeigt.",
   "settings.account.displayNameSave": "Namen speichern",
@@ -1419,7 +1400,6 @@ export const de: Record<TranslationKey, string> = {
   "status.vaultSegment": "Tresor {vault}",
   "status.syncSegment": "Sync {sync}",
   "status.vault": "Tresor",
-  "status.vaultPlain": "Unverschlüsselt",
   "status.vaultOpen": "Offen",
   "status.vaultLocked": "Gesperrt",
   "status.stateConnected": "Verbunden",
@@ -1435,7 +1415,6 @@ export const de: Record<TranslationKey, string> = {
   "status.whatsappState": "WhatsApp {state}",
   "status.title": "Status",
   "status.closeA11y": "Status schließen",
-  "status.plainBody": "Nachrichten werden ohne Verschlüsselung gespeichert. Wer die Serverdateien lesen kann, kann sie lesen.",
   "status.unlockedBody": "Der Server hält den Schlüssel, solange der Tresor entsperrt ist. Sperre ihn, wenn du gehst.",
   "status.lockedBody": "Gesperrt. Entsperre, um Nachrichten zu lesen und zu senden.",
   "status.locking": "Wird gesperrt…",
@@ -1534,6 +1513,7 @@ export const de: Record<TranslationKey, string> = {
   "boot.openingShare": "Geteilter Inhalt wird geöffnet…",
   "entry.serverUnreachable": "Server nicht erreichbar.",
   "entry.checkAddress": "Prüfe Adresse und Verbindung.",
+  "entry.storageUnsupported": "Encrypted storage required",
   "entry.cachedChats": "Zwischengespeicherte Chats bleiben. Nachrichten bleiben verborgen, bis du entsperrst.",
   "entry.continueOffline": "Offline fortfahren",
   "entry.continueOfflineA11y": "App offline mit den zwischengespeicherten Unterhaltungen öffnen",
@@ -1652,7 +1632,6 @@ export const de: Record<TranslationKey, string> = {
   "details.wallpaperPickFailed": "Das Bild konnte nicht ausgewählt werden.",
   "details.conversation": "Unterhaltung",
   "details.notLinked": "Nicht mit einem Konto verknüpft",
-  "details.plainStorage": "Unverschlüsselter Speicher",
   "details.encryptedUnlocked": "Im Ruhezustand verschlüsselt · entsperrt",
   "details.encryptedLocked": "Im Ruhezustand verschlüsselt · gesperrt",
   "details.membersTab": "Mitglieder {count}",
@@ -1700,7 +1679,6 @@ export const de: Record<TranslationKey, string> = {
   "details.sectionSource": "Quelle",
   "details.manageAccounts": "Konten verwalten",
   "details.sectionVault": "Tresor",
-  "details.plainWarning": "Wer die Serverdateien lesen kann, kann diese Nachrichten lesen.",
   "details.lockNow": "Jetzt sperren",
   "details.lockTitle": "Tresor jetzt sperren?",
   "details.lockBody": "Nachrichten bleiben unlesbar, bis du wieder entsperrst.",
@@ -1873,7 +1851,7 @@ export const de: Record<TranslationKey, string> = {
   "err.bridgeUnavailable": "Die Bridge für diese Quelle ist nicht erreichbar.",
   "err.pollClosed": "Diese Umfrage ist geschlossen.",
   "err.alreadyVoted": "Du hast bei dieser Umfrage bereits abgestimmt.",
-  "err.plainModeUnsupported": "Bridge-Konten benötigen verschlüsselten Speicher. Dieses Konto ist im unverschlüsselten Modus.",
+  "err.encryptedRequired": "Encrypted storage is required. This account or server needs to be migrated first.",
   "err.indexBuilding": "Die Suche indiziert noch. Versuche es gleich noch einmal.",
   "err.sessionEnded": "Deine Sitzung ist beendet. Melde dich erneut an.",
   "err.forbidden": "Diese Aktion ist für dieses Konto nicht erlaubt.",
@@ -2635,8 +2613,6 @@ export const de: Record<TranslationKey, string> = {
   "settings.backupDrive.loadError": "Der Status der Google-Drive-Sicherung konnte nicht geladen werden.",
   "settings.backupDrive.notConfiguredTitle": "Die Google-Drive-Sicherung ist auf dem Server noch nicht eingerichtet",
   "settings.backupDrive.notConfiguredBody": "Ein Administrator muss eine Google-OAuth-App registrieren und auf dem Server GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET und BACKUP_TOKEN_KEY festlegen, bevor du Drive verbinden kannst. GOOGLE_REDIRECT_URI ist optional und zeigt standardmäßig auf die URL /api/v1/backup/drive/callback des Servers.",
-  "settings.backupDrive.plainTitle": "Verschlüsselte Sicherungen benötigen einen verschlüsselten Tresor",
-  "settings.backupDrive.plainBody": "Dieses Konto nutzt unverschlüsselten Speicher, daher ist die Google-Drive-Sicherung nicht verfügbar. Verschlüsselte Sicherungen erfordern ein Konto mit einem verschlüsselten Tresor.",
   "settings.backupDrive.lockedNote": "Entsperre den ppipac-Tresor, um jetzt eine Sicherung durchzuführen. Automatische Sicherungen werden nach dem Entsperren ebenfalls fortgesetzt.",
   "settings.backupDrive.connect": "Google Drive verbinden",
   "settings.backupDrive.connecting": "Google wird geöffnet…",
@@ -2720,7 +2696,7 @@ export const de: Record<TranslationKey, string> = {
   "settings.backupDrive.loadBackupsError": "Sicherungen konnten nicht von Google Drive geladen werden.",
   "settings.backupDrive.noBackups": "Noch keine Sicherungen in deinem Google Drive.",
   "settings.backupDrive.error.notConfigured": "Die Google-Drive-Sicherung ist auf diesem Server noch nicht eingerichtet.",
-  "settings.backupDrive.error.plainMode": "Die Google-Drive-Sicherung ist nur für verschlüsselte Tresore verfügbar.",
+  "settings.backupDrive.error.storageRequired": "Google Drive backup needs an encrypted vault. Update the server or sign in again.",
   "settings.backupDrive.error.reconnect": "Google Drive muss erneut verbunden werden. Verbinde Google Drive noch einmal.",
   "settings.backupDrive.error.locked": "Entsperre zuerst den ppipac-Tresor und versuche die Sicherung dann erneut.",
   "settings.backupDrive.error.notConnected": "Verbinde zuerst Google Drive.",
@@ -2904,7 +2880,7 @@ export const de: Record<TranslationKey, string> = {
   "backup.server.error.driveNotConfigured": "Google Drive backup is not configured on this server yet. You can only delete the server backup.",
   "backup.server.error.driveNotConnected": "Connect Google Drive first, then try moving the backup again.",
   "backup.server.error.vaultLocked": "Unlock the ppipac vault first, then try again.",
-  "backup.server.error.plainMode": "Google Drive backup is only available for encrypted vaults. This server backup can only be deleted.",
+  "backup.server.error.storageRequired": "Google Drive backup needs an encrypted vault. Update the server or sign in again. This server backup can only be deleted.",
   "backup.server.error.uploadFailed": "The backup could not be uploaded to Google Drive. Nothing was deleted; try again.",
   "backup.server.error.verifyFailed": "The uploaded backup could not be verified. Nothing was deleted; try again.",
   "backup.server.error.noPending": "There is no server backup left to move.",

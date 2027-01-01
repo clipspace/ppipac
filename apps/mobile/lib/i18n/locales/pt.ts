@@ -85,8 +85,6 @@ export const pt: Record<TranslationKey, string> = {
     "3–64 caracteres. Letras, números, pontos, hífenes e sublinhados.",
   "auth.encryptedModeNote":
     "As mensagens são cifradas em repouso. A palavra-passe da conta desbloqueia o cofre; não há um PIN separado.",
-  "auth.plainModeNote":
-    "Esta conta guarda mensagens sem cifra. Qualquer pessoa com acesso aos ficheiros do servidor pode lê-las.",
   "auth.signInAgainVault":
     "Inicie sessão novamente para obter o seu cofre.",
   "auth.noVaultInTab":
@@ -118,17 +116,11 @@ export const pt: Record<TranslationKey, string> = {
   "auth.alreadySetUp":
     "Este servidor já está configurado. A encaminhar para iniciar sessão…",
   "auth.storageQuestion": "Escolha como este servidor guarda as mensagens.",
-  "auth.storageExplain":
-    "O modo cifrado protege o conteúdo guardado. O modo sem cifra guarda-o sem proteção.",
   "auth.storageEncryptedAtRest": "Cifrado em repouso",
   "auth.storageEncryptedHint":
     "A palavra-passe da conta deriva a chave neste dispositivo. Não há um PIN separado nem recuperação se a esquecer.",
-  "auth.storagePlainOption": "Sem cifra",
-  "auth.storagePlainHint":
-    "Qualquer pessoa que possa ler os ficheiros do servidor pode ler as suas mensagens. Nada está bloqueado.",
   "auth.storageHeading": "Armazenamento",
   "auth.encrypted": "Cifrado",
-  "auth.plain": "Sem cifra",
 
   "nav.conversations": "Conversas",
   "nav.sources": "Fontes",
@@ -286,15 +278,10 @@ export const pt: Record<TranslationKey, string> = {
     "Quem roubar o cofre pode testar palavras-passe fracas offline. Uma palavra-passe mais longa ou algumas palavras sem relação é mais seguro.",
   "settings.noPasswordRecovery":
     "Não há recuperação da palavra-passe. Perdê-la significa perder o conteúdo cifrado.",
-  "settings.plainTitle": "Esta conta guarda mensagens sem cifra.",
-  "settings.plainBody":
-    "Qualquer pessoa que possa ler os ficheiros ou as cópias do servidor pode ler as suas mensagens e media. Foi uma escolha explícita no registo; não é um recurso de último caso.",
   "settings.vaultLockedBody":
     "O cofre está bloqueado. Ler e enviar continuam indisponíveis até o desbloquear com a palavra-passe.",
   "settings.vaultUnlockedBody":
     "O cofre está desbloqueado. Bloquear descarta imediatamente a chave do servidor; o conteúdo pendente fica ilegível até ao próximo desbloqueio.",
-  "settings.vaultPlainBody":
-    "As contas em modo sem cifra estão sempre desbloqueadas. Não há chave de cofre a descartar.",
   "settings.autoLockNote":
     "Após estes minutos sem atividade, o cofre bloqueia no servidor e nos clientes web, móvel e desktop. 0 desativa o bloqueio por inatividade; o botão de bloqueio continua a bloquear de imediato.",
   "settings.legalAndSource": "Informação legal e código-fonte",
@@ -635,10 +622,6 @@ export const pt: Record<TranslationKey, string> = {
   "auth.usernameTaken": "Nome de utilizador indisponível.",
   "auth.serverUnreachableShort": "Servidor inacessível.",
   "auth.accountNotCreated": "Conta não criada.",
-  "auth.registerEncryptedNote": "Cifrado no seu servidor. A palavra-passe desbloqueia-o.",
-  "auth.registerPlainNote": "Sem cifra. Qualquer pessoa com os ficheiros do servidor pode lê-lo.",
-  "auth.storageModeLabel": "Modo de armazenamento",
-  "auth.noEncryptionAtRest": "Sem cifra em repouso.",
   "auth.noRecovery": "Sem recuperação se perder a palavra-passe.",
   "auth.keyDerivedOnDevice": "A chave é derivada neste dispositivo.",
   "auth.yourPassword": "A sua palavra-passe",
@@ -688,6 +671,7 @@ export const pt: Record<TranslationKey, string> = {
   "auth.chooseServerFirst": "Escolha primeiro um servidor.",
   "auth.unexpectedResponse": "O servidor enviou uma resposta inesperada.",
   "auth.encryptedNoVault": "Esta conta cifrada não tem cofre no servidor.",
+  "auth.plainMigrationRequired": "This account still uses the old unencrypted storage. It cannot be opened until the server owner migrates it to encrypted storage. Local data on this device has not been changed.",
   "auth.vaultPinMin": "O PIN do cofre precisa de pelo menos 6 caracteres.",
   "auth.signInFirst": "Inicie sessão primeiro.",
   "auth.savedKeyRejected": "O servidor não aceitou a chave guardada. Desbloqueie com a sua palavra-passe.",
@@ -878,7 +862,6 @@ export const pt: Record<TranslationKey, string> = {
   "settings.searchClear": "Limpar a pesquisa de definições",
   "settings.searchNoMatchTitle": "Nenhuma definição corresponde",
   "settings.searchNoMatchBody": "Nada nas Definições corresponde a “{query}”. Tente uma palavra mais curta ou diferente.",
-  "settings.value.plainStorage": "Armazenamento sem cifra",
   "settings.value.locked": "Bloqueado",
   "settings.value.unlocked": "Desbloqueado",
   "settings.value.noAccounts": "Sem contas",
@@ -985,8 +968,6 @@ export const pt: Record<TranslationKey, string> = {
   "settings.account.deviceUnlockHint": "Defina um bloqueio de ecrã (PIN, padrão, impressão digital ou rosto) para usar o desbloqueio do dispositivo. O PIN rápido funciona sem ele.",
   "settings.account.lockNow": "Bloquear agora",
   "settings.account.lockedNote": "Bloqueado. O PIN nunca sai deste dispositivo.",
-  "settings.account.plainWarning": "Qualquer pessoa que consiga ler os ficheiros do servidor consegue ler as suas mensagens.",
-  "settings.account.plainNotice": "O modo sem cifra é uma escolha deliberada. A passagem para armazenamento cifrado não é possível nesta compilação.",
   "settings.account.displayName": "Nome de exibição",
   "settings.account.displayNameHint": "As outras pessoas veem este nome nas conversas do ppipac. Deixe vazio para mostrar seu nome de login.",
   "settings.account.displayNameSave": "Salvar nome",
@@ -1425,7 +1406,6 @@ export const pt: Record<TranslationKey, string> = {
   "status.vaultSegment": "Cofre {vault}",
   "status.syncSegment": "Sincronização {sync}",
   "status.vault": "Cofre",
-  "status.vaultPlain": "Sem cifra",
   "status.vaultOpen": "Aberto",
   "status.vaultLocked": "Bloqueado",
   "status.stateConnected": "Ligado",
@@ -1441,7 +1421,6 @@ export const pt: Record<TranslationKey, string> = {
   "status.whatsappState": "WhatsApp {state}",
   "status.title": "Estado",
   "status.closeA11y": "Fechar estado",
-  "status.plainBody": "As mensagens são guardadas sem cifra. Qualquer pessoa que consiga ler os ficheiros do servidor pode lê-las.",
   "status.unlockedBody": "O servidor mantém a chave enquanto o cofre está desbloqueado. Bloqueie-o quando sair.",
   "status.lockedBody": "Bloqueado. Desbloqueie para ler e enviar mensagens.",
   "status.locking": "A bloquear…",
@@ -1540,6 +1519,7 @@ export const pt: Record<TranslationKey, string> = {
   "boot.openingShare": "A abrir a sua partilha…",
   "entry.serverUnreachable": "Servidor inacessível.",
   "entry.checkAddress": "Verifique o endereço e a ligação.",
+  "entry.storageUnsupported": "Encrypted storage required",
   "entry.cachedChats": "As conversas em cache mantêm-se. As mensagens ficam ocultas até serem desbloqueadas.",
   "entry.continueOffline": "Continuar sem ligação",
   "entry.continueOfflineA11y": "Abrir a aplicação sem ligação com as conversas em cache",
@@ -1658,7 +1638,6 @@ export const pt: Record<TranslationKey, string> = {
   "details.wallpaperPickFailed": "Não foi possível escolher a imagem.",
   "details.conversation": "Conversa",
   "details.notLinked": "Não associado a uma conta",
-  "details.plainStorage": "Armazenamento sem cifra",
   "details.encryptedUnlocked": "Cifrado em repouso · desbloqueado",
   "details.encryptedLocked": "Cifrado em repouso · bloqueado",
   "details.membersTab": "Membros {count}",
@@ -1706,7 +1685,6 @@ export const pt: Record<TranslationKey, string> = {
   "details.sectionSource": "Fonte",
   "details.manageAccounts": "Gerir contas",
   "details.sectionVault": "Cofre",
-  "details.plainWarning": "Qualquer pessoa que consiga ler os ficheiros do servidor consegue ler estas mensagens.",
   "details.lockNow": "Bloquear agora",
   "details.lockTitle": "Bloquear o cofre agora?",
   "details.lockBody": "As mensagens permanecem ilegíveis até desbloquear novamente.",
@@ -1879,7 +1857,7 @@ export const pt: Record<TranslationKey, string> = {
   "err.bridgeUnavailable": "O bridge desta fonte não está acessível.",
   "err.pollClosed": "Essa sondagem está fechada.",
   "err.alreadyVoted": "Já votou nesta sondagem.",
-  "err.plainModeUnsupported": "As contas bridge precisam de armazenamento cifrado. Esta conta está em modo sem cifra.",
+  "err.encryptedRequired": "Encrypted storage is required. This account or server needs to be migrated first.",
   "err.indexBuilding": "A pesquisa ainda está a indexar. Tente novamente daqui a pouco.",
   "err.sessionEnded": "A sua sessão terminou. Inicie sessão novamente.",
   "err.forbidden": "Esta ação não é permitida nesta conta.",
@@ -2641,8 +2619,6 @@ export const pt: Record<TranslationKey, string> = {
   "settings.backupDrive.loadError": "Não foi possível carregar o estado da cópia de segurança no Google Drive.",
   "settings.backupDrive.notConfiguredTitle": "A cópia de segurança no Google Drive ainda não está configurada no servidor",
   "settings.backupDrive.notConfiguredBody": "Um administrador deve registar uma aplicação OAuth Google e configurar GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET e BACKUP_TOKEN_KEY no servidor antes de poder ligar o Drive. GOOGLE_REDIRECT_URI é opcional e, por predefinição, aponta para o URL /api/v1/backup/drive/callback do servidor.",
-  "settings.backupDrive.plainTitle": "As cópias de segurança cifradas precisam de um cofre cifrado",
-  "settings.backupDrive.plainBody": "Esta conta usa armazenamento sem cifra, por isso a cópia de segurança no Google Drive não está disponível. As cópias de segurança cifradas exigem uma conta com um cofre cifrado.",
   "settings.backupDrive.lockedNote": "Desbloqueie o cofre ppipac para criar uma cópia de segurança agora. As cópias de segurança automáticas também são retomadas após o desbloqueio.",
   "settings.backupDrive.connect": "Ligar Google Drive",
   "settings.backupDrive.connecting": "A abrir o Google…",
@@ -2726,7 +2702,7 @@ export const pt: Record<TranslationKey, string> = {
   "settings.backupDrive.loadBackupsError": "Não foi possível carregar as cópias de segurança do Google Drive.",
   "settings.backupDrive.noBackups": "Ainda não há cópias de segurança no seu Google Drive.",
   "settings.backupDrive.error.notConfigured": "A cópia de segurança no Google Drive ainda não está configurada neste servidor.",
-  "settings.backupDrive.error.plainMode": "A cópia de segurança no Google Drive só está disponível para cofres cifrados.",
+  "settings.backupDrive.error.storageRequired": "Google Drive backup needs an encrypted vault. Update the server or sign in again.",
   "settings.backupDrive.error.reconnect": "O Google Drive precisa de ser ligado novamente. Volte a ligar o Google Drive.",
   "settings.backupDrive.error.locked": "Desbloqueie primeiro o cofre ppipac e tente novamente a cópia de segurança.",
   "settings.backupDrive.error.notConnected": "Ligue primeiro o Google Drive.",
@@ -2910,7 +2886,7 @@ export const pt: Record<TranslationKey, string> = {
   "backup.server.error.driveNotConfigured": "Google Drive backup is not configured on this server yet. You can only delete the server backup.",
   "backup.server.error.driveNotConnected": "Connect Google Drive first, then try moving the backup again.",
   "backup.server.error.vaultLocked": "Unlock the ppipac vault first, then try again.",
-  "backup.server.error.plainMode": "Google Drive backup is only available for encrypted vaults. This server backup can only be deleted.",
+  "backup.server.error.storageRequired": "Google Drive backup needs an encrypted vault. Update the server or sign in again. This server backup can only be deleted.",
   "backup.server.error.uploadFailed": "The backup could not be uploaded to Google Drive. Nothing was deleted; try again.",
   "backup.server.error.verifyFailed": "The uploaded backup could not be verified. Nothing was deleted; try again.",
   "backup.server.error.noPending": "There is no server backup left to move.",

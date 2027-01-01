@@ -16,7 +16,6 @@ function state(
 ): SettingsSectionState {
   return {
     accountStatus: "unlocked",
-    storageMode: "encrypted",
     accountCount: 0,
     appearanceName: "ppipac",
     paletteName: "Graphite",
@@ -79,11 +78,14 @@ describe("settings sections", () => {
       valueOf(sections(state({ accountStatus: "unlocked" })), "account"),
     ).toBe("Unlocked");
     expect(
-      valueOf(sections(state({ storageMode: "plain" })), "account"),
-    ).toBe("Plain storage");
-    expect(
       valueOf(sections(state({ accountStatus: "signed_out" })), "account"),
     ).toBe("—");
+    // A stale plain-mode field from an old caller is ignored.
+    const legacyState = { ...state(), storageMode: "plain" } as SettingsSectionState;
+    expect(valueOf(sections(legacyState), "account")).toBe("Unlocked");
+    expect(sections(legacyState).map((row) => row.value)).not.toContain(
+      "Plain storage",
+    );
   });
 
   it("counts linked accounts, including none", () => {

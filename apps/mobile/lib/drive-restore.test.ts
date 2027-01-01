@@ -341,6 +341,25 @@ describe("progress", () => {
   });
 });
 
+describe("restore route support", () => {
+  it("hides restore on old servers and legacy storage errors", () => {
+    const apiError = (status: number, code: string) =>
+      Object.assign(new Error(code), { status, code });
+    expect(isRestoreUnsupported(apiError(404, "not_found"))).toBe(true);
+    expect(isRestoreUnsupported(apiError(405, "method_not_allowed"))).toBe(true);
+    expect(isRestoreUnsupported(apiError(501, "not_implemented"))).toBe(true);
+    for (const code of [
+      "encrypted_required",
+      "plain_mode",
+      "plain_mode_unsupported",
+      "storage_mode_unsupported",
+    ]) {
+      expect(isRestoreUnsupported(apiError(400, code)), code).toBe(true);
+    }
+    expect(isRestoreUnsupported(apiError(500, "internal_error"))).toBe(false);
+  });
+});
+
 describe("taking over the restored account", () => {
   const pending: PendingRestore = {
     user_id: "u1",

@@ -187,19 +187,19 @@ export interface RestoreFailureInput {
 /**
  * Decide what a failed `/auth/session` or an expired restore deadline means.
  *
- * A saved session is local data: plain accounts open straight into the cached
- * workspace, encrypted ones open with the cached device key or land on the
- * local unlock screen. A network failure, a 5xx outage or a slow/hung server
- * must not strand the person on a blocking gate. The gate stays only when
- * there is nothing local to open: first run/signed out, an auth rejection by
- * a reachable server, or an encrypted session whose vault is missing here.
+ * A saved encrypted session is local data: it opens with the cached device
+ * key or lands on the local unlock screen. A network failure, a 5xx outage or
+ * a slow/hung server must not strand the person on a blocking gate. The gate
+ * stays only when there is nothing local to open: first run/signed out, an
+ * auth rejection by a reachable server, a legacy/unencrypted session (which
+ * is never opened) or a session whose vault is missing here.
  */
 export function decideRestoreFailure(
   input: RestoreFailureInput,
 ): RestoreFailureOutcome {
   if (input.authRejected) return "gate";
   if (!input.hasStoredSession) return "gate";
-  if (input.storageMode === "encrypted" && !input.hasEncryptedVault) {
+  if (input.storageMode !== "encrypted" || !input.hasEncryptedVault) {
     return "gate";
   }
   // Already-offline pre-check, timeout, transport error or 5xx all keep the

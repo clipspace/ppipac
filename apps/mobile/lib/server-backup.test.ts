@@ -52,7 +52,6 @@ describe("server backup status parsing", () => {
         drive_connected: false,
         can_move: false,
         vault_locked: true,
-        plain_mode: false,
       }),
     ).toEqual({
       pending: true,
@@ -65,7 +64,6 @@ describe("server backup status parsing", () => {
       drive_connected: false,
       can_move: false,
       vault_locked: true,
-      plain_mode: false,
     });
   });
 
@@ -176,16 +174,20 @@ describe("server backup action decisions", () => {
     );
   });
 
-  it("blocks moves for plain storage and unconfigured Drive", () => {
-    const plain = { ...STATUS, plain_mode: true };
-    expect(serverBackupActionMode(plain)).toBe("blocked");
-    expect(serverBackupBlockReasonKey(plain)).toBe(
-      "backup.server.error.plainMode",
-    );
+  it("blocks moves for unconfigured Drive", () => {
     const unconfigured = { ...STATUS, drive_configured: false };
     expect(serverBackupActionMode(unconfigured)).toBe("blocked");
     expect(serverBackupBlockReasonKey(unconfigured)).toBe(
       "backup.server.error.driveNotConfigured",
+    );
+  });
+
+  it("drops a legacy plain_mode field and still blocks when the server says it cannot move", () => {
+    const legacy = { ...STATUS, can_move: false, plain_mode: true };
+    expect(normalizeServerBackupStatus(legacy)).not.toHaveProperty("plain_mode");
+    expect(serverBackupActionMode(legacy)).toBe("blocked");
+    expect(serverBackupBlockReasonKey(legacy)).toBe(
+      "backup.server.error.cannotMove",
     );
   });
 
@@ -215,9 +217,16 @@ describe("server backup error mapping", () => {
     expect(serverBackupErrorKey("vault_locked")).toBe(
       "backup.server.error.vaultLocked",
     );
-    expect(serverBackupErrorKey("plain_mode_unsupported")).toBe(
-      "backup.server.error.plainMode",
-    );
+    for (const code of [
+      "encrypted_required",
+      "plain_mode",
+      "plain_mode_unsupported",
+      "storage_mode_unsupported",
+    ]) {
+      expect(serverBackupErrorKey(code)).toBe(
+        "backup.server.error.storageRequired",
+      );
+    }
     expect(serverBackupErrorKey("upload_failed")).toBe(
       "backup.server.error.uploadFailed",
     );

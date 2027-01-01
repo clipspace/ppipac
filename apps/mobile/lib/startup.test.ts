@@ -345,29 +345,35 @@ describe("restore on resume", () => {
 describe("deciding what a failed restore does", () => {
   const base = {
     hasStoredSession: true,
-    storageMode: "plain",
-    hasEncryptedVault: false,
+    storageMode: "encrypted",
+    hasEncryptedVault: true,
     networkOnline: true,
     timedOut: false,
     authRejected: false,
   };
 
-  it("auto-continues a plain session after a timeout or transport failure", () => {
-    expect(decideRestoreFailure(base)).toBe("continue-offline");
-    expect(
-      decideRestoreFailure({ ...base, timedOut: true, networkOnline: true }),
-    ).toBe("continue-offline");
-    expect(
-      decideRestoreFailure({ ...base, timedOut: false, networkOnline: false }),
-    ).toBe("continue-offline");
+  it("refuses legacy plain and unknown sessions even when offline", () => {
+    for (const storageMode of ["plain", null, "unknown"]) {
+      expect(
+        decideRestoreFailure({ ...base, storageMode, hasEncryptedVault: false }),
+        String(storageMode),
+      ).toBe("gate");
+      expect(
+        decideRestoreFailure({
+          ...base,
+          storageMode,
+          hasEncryptedVault: false,
+          networkOnline: false,
+        }),
+        String(storageMode),
+      ).toBe("gate");
+    }
   });
 
   it("auto-continues an encrypted session with a cached device key", () => {
     expect(
       decideRestoreFailure({
         ...base,
-        storageMode: "encrypted",
-        hasEncryptedVault: true,
         hasDeviceKey: true,
         timedOut: true,
       }),
@@ -378,8 +384,6 @@ describe("deciding what a failed restore does", () => {
     expect(
       decideRestoreFailure({
         ...base,
-        storageMode: "encrypted",
-        hasEncryptedVault: true,
         hasDeviceKey: false,
         networkOnline: false,
       }),
@@ -390,7 +394,6 @@ describe("deciding what a failed restore does", () => {
     expect(
       decideRestoreFailure({
         ...base,
-        storageMode: "encrypted",
         hasEncryptedVault: false,
         hasDeviceKey: false,
       }),

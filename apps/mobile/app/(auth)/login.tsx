@@ -18,6 +18,7 @@ import {
   signInStepProgress,
   type SignInStep,
 } from "@/lib/sign-in";
+import { isLegacyStorageError } from "@/lib/storage-mode";
 import { colors } from "@/lib/theme";
 
 export default function LoginScreen() {
@@ -55,6 +56,8 @@ export default function LoginScreen() {
         setError(t("auth.badCredentials"));
       } else if (isApiError(cause) && cause.status === 409) {
         setError(t("auth.accountUnavailable"));
+      } else if (isLegacyStorageError(cause)) {
+        setError(t("auth.plainMigrationRequired"));
       } else {
         setError(
           cause instanceof Error
