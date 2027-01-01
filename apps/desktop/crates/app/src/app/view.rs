@@ -17,8 +17,8 @@ use ppipac_desktop_core::models::{
     find_media_for_caption, preference_is_pending, shows_mode_selector, source_label, source_short,
     supports_qr_login, whatsapp_is_linked, whatsapp_status_label, whatsapp_ui_state, Capabilities,
     Capability, DirectoryContact, LoginPhase, LoginQrPhase, MediaRef, Message as WireMessage,
-    NotificationLevel, Poll, SourceInfo, StorageMode, WhatsAppUiState,
-    PIN_DEFAULT_DURATION_SECONDS, PIN_DURATIONS, SIGN_IN_MODES,
+    NotificationLevel, Poll, SourceInfo, WhatsAppUiState, PIN_DEFAULT_DURATION_SECONDS,
+    PIN_DURATIONS, SIGN_IN_MODES,
 };
 use ppipac_desktop_core::outbox;
 use ppipac_desktop_core::polls::{
@@ -41,9 +41,9 @@ use ppipac_desktop_core::vault;
 
 use super::reply_quote;
 use super::{
-    day_key, format_day, format_size, format_time, initials, storage_label, AccountAction,
-    AccountLoginState, App, ChatMetaAction, Confirm, Filter, MediaState, Message, Screen,
-    SyncState, TestState, ToastTone, UpdateUi, WorkspaceView,
+    day_key, format_day, format_size, format_time, initials, AccountAction, AccountLoginState, App,
+    ChatMetaAction, Confirm, Filter, MediaState, Message, Screen, SyncState, TestState, ToastTone,
+    UpdateUi, WorkspaceView,
 };
 use crate::qr::{QrCanvas, TypingDots, Waveform};
 use crate::theme;
@@ -630,12 +630,11 @@ impl App {
     }
 
     fn register_view(&self) -> Element<'_, Message> {
-        let encrypted = self.register_mode == StorageMode::Encrypted;
         let form = column![
             label("Create an account", 22, theme::ink()),
             space().height(Length::Fixed(6.0)),
             reading(
-                "Choose how this server stores your messages. The choice is visible from now on.",
+                "Messages are encrypted at rest with your vault key.",
                 16,
                 theme::moss(),
             )
@@ -661,68 +660,35 @@ impl App {
                 .font(ui_font())
                 .style(theme::field)
                 .width(Length::Fill),
-            space().height(Length::Fixed(20.0)),
-            label("Storage", 12, theme::moss()),
+            space().height(Length::Fixed(18.0)),
+            label("Vault PIN", 12, theme::moss()),
+            space().height(Length::Fixed(6.0)),
+            text_input("At least six characters", &self.register_pin)
+                .secure(true)
+                .on_input(Message::RegisterPin)
+                .padding(10.0)
+                .size(14.0)
+                .font(ui_font())
+                .style(theme::field)
+                .width(Length::Fill),
+            space().height(Length::Fixed(10.0)),
+            label("Confirm vault PIN", 12, theme::moss()),
+            space().height(Length::Fixed(6.0)),
+            text_input("", &self.register_pin_confirm)
+                .secure(true)
+                .on_input(Message::RegisterPinConfirm)
+                .on_submit(Message::SubmitRegister)
+                .padding(10.0)
+                .size(14.0)
+                .font(ui_font())
+                .style(theme::field)
+                .width(Length::Fill),
             space().height(Length::Fixed(8.0)),
-            storage_choice(
-                true,
-                "Encrypted at rest",
-                "The server stores ciphertext. Your PIN derives the key on this device; the server can read messages only while the vault is unlocked. There is no PIN recovery.",
-                Message::RegisterMode(StorageMode::Encrypted),
-                encrypted,
+            label(
+                "The PIN never leaves this device. There is no recovery if you forget it.",
+                11,
+                theme::moss(),
             ),
-            space().height(Length::Fixed(8.0)),
-            storage_choice(
-                false,
-                "Plain",
-                "Messages are stored without encryption. Anyone who can read the server files can read them. No PIN is needed and there is no vault to lock.",
-                Message::RegisterMode(StorageMode::Plain),
-                !encrypted,
-            ),
-            if encrypted {
-                Element::from(
-                    column![
-                        space().height(Length::Fixed(18.0)),
-                        label("Vault PIN", 12, theme::moss()),
-                        space().height(Length::Fixed(6.0)),
-                        text_input("At least six characters", &self.register_pin)
-                            .secure(true)
-                            .on_input(Message::RegisterPin)
-                            .padding(10.0)
-                            .size(14.0)
-                            .font(ui_font())
-                            .style(theme::field)
-                            .width(Length::Fill),
-                        space().height(Length::Fixed(10.0)),
-                        label("Confirm vault PIN", 12, theme::moss()),
-                        space().height(Length::Fixed(6.0)),
-                        text_input("", &self.register_pin_confirm)
-                            .secure(true)
-                            .on_input(Message::RegisterPinConfirm)
-                            .on_submit(Message::SubmitRegister)
-                            .padding(10.0)
-                            .size(14.0)
-                            .font(ui_font())
-                            .style(theme::field)
-                            .width(Length::Fill),
-                        space().height(Length::Fixed(8.0)),
-                        label(
-                            "The PIN never leaves this device. There is no recovery if you forget it.",
-                            11,
-                            theme::moss(),
-                        ),
-                    ]
-                    .spacing(0),
-                )
-            } else {
-                Element::from(
-                    column![
-                        space().height(Length::Fixed(16.0)),
-                        label("Plain mode is a deliberate choice, not a failure.", 11, theme::moss()),
-                    ]
-                    .spacing(0),
-                )
-            },
             space().height(Length::Fixed(18.0)),
             primary_action(
                 if self.auth_busy {
@@ -945,23 +911,12 @@ impl App {
             a: pulse,
             ..theme::spine_signal()
         };
-        let vault_state = if self
-            .user
-            .as_ref()
-            .is_some_and(|user| user.storage_mode == StorageMode::Plain)
-        {
-            "Plain"
-        } else if self.dek.is_some() {
+        let vault_state = if self.dek.is_some() {
             "Unlocked"
         } else {
             "Locked"
         };
-        let vault_glyph = if self.dek.is_some()
-            || self
-                .user
-                .as_ref()
-                .is_some_and(|user| user.storage_mode == StorageMode::Plain)
-        {
+        let vault_glyph = if self.dek.is_some() {
             glyph("■", theme::spine_ink())
         } else {
             glyph("□", theme::spine_soft())
@@ -5587,10 +5542,9 @@ impl App {
             .unwrap_or_else(|| ppipac_desktop_core::models::User {
                 id: String::new(),
                 username: self.config.username.clone().unwrap_or_default(),
-                storage_mode: StorageMode::Encrypted,
+                storage_mode: Default::default(),
                 created_at: String::new(),
             });
-        let encrypted = user.storage_mode == StorageMode::Encrypted;
 
         let section = |title: &'static str,
                        content: Element<'static, Message>|
@@ -5612,25 +5566,13 @@ impl App {
             space().height(Length::Fixed(4.0)),
             label(format!("User id · {}", user.id), 10, theme::moss()),
             space().height(Length::Fixed(4.0)),
-            label(
-                storage_label(user.storage_mode),
-                12,
-                if encrypted {
-                    theme::ink()
-                } else {
-                    theme::signal_text()
-                }
-            ),
+            label("Encrypted at rest", 12, theme::ink()),
         ]
         .spacing(0);
 
         let storage = column![
             label(
-                if encrypted {
-                    "Messages and media are encrypted at rest with your vault key."
-                } else {
-                    "This account stores messages without encryption. Anyone with access to the server files can read them."
-                },
+                "Messages and media are encrypted at rest with your vault key.",
                 13,
                 theme::ink()
             )
@@ -5643,42 +5585,29 @@ impl App {
             )
             .width(Length::Fill),
             space().height(Length::Fixed(10.0)),
-            if encrypted {
+            row![
+                button(label("Lock now", 11, theme::ink()))
+                    .padding(Padding::from([5, 8]))
+                    .style(theme::secondary)
+                    .on_press(Message::RequestConfirm(Confirm::Lock)),
+                gap(8),
+                label("The server zeroizes the key immediately.", 11, theme::moss()),
+            ]
+            .align_y(Alignment::Center),
+            if self.config.server_check_pending {
                 Element::from(
                     column![
-                        row![
-                            button(label("Lock now", 11, theme::ink()))
-                                .padding(Padding::from([5, 8]))
-                                .style(theme::secondary)
-                                .on_press(Message::RequestConfirm(Confirm::Lock)),
-                            gap(8),
-                            label("The server zeroizes the key immediately.", 11, theme::moss()),
-                        ]
-                        .align_y(Alignment::Center),
-                        if self.config.server_check_pending {
-                            Element::from(
-                                column![
-                                    space().height(Length::Fixed(8.0)),
-                                    label(
-                                        "Unlocked on this device. The server will confirm the key once you're back online.",
-                                        11,
-                                        theme::signal_text(),
-                                    ),
-                                ]
-                                .spacing(0),
-                            )
-                        } else {
-                            Element::from(space().height(Length::Fixed(0.0)))
-                        },
+                        space().height(Length::Fixed(8.0)),
+                        label(
+                            "Unlocked on this device. The server will confirm the key once you're back online.",
+                            11,
+                            theme::signal_text(),
+                        ),
                     ]
                     .spacing(0),
                 )
             } else {
-                Element::from(label(
-                    "Plain mode has no vault key to lock.",
-                    11,
-                    theme::moss()
-                ))
+                Element::from(space().height(Length::Fixed(0.0)))
             },
         ]
         .spacing(0);
@@ -5758,7 +5687,7 @@ impl App {
             ),
             space().height(Length::Fixed(22.0)),
             section("Account", account.into()),
-            section("Storage mode", storage.into()),
+            section("Encryption", storage.into()),
             section("Backup", self.backup_section()),
             section("Appearance", self.appearance_section()),
             section("Preferences", self.preferences_section()),
@@ -5794,25 +5723,12 @@ impl App {
     /// the server keeps none. Legacy server snapshots are resolved through the
     /// forced gate or the inline actions here.
     fn backup_section(&self) -> Element<'static, Message> {
-        let plain = self
-            .user
-            .as_ref()
-            .is_some_and(|user| user.storage_mode == StorageMode::Plain);
         let mut col = column![
             reading(backup::DRIVE_POLICY_LEDE, 13, theme::ink()).width(Length::Fill),
             space().height(Length::Fixed(8.0)),
             reading(backup::DRIVE_PRIVACY, 11, theme::moss()).width(Length::Fill),
         ]
         .spacing(0);
-        if plain {
-            col = col.push(space().height(Length::Fixed(12.0)));
-            col = col.push(medium(backup::DRIVE_PLAIN_TITLE, 14, theme::ink()));
-            col = col.push(space().height(Length::Fixed(4.0)));
-            col =
-                col.push(reading(backup::DRIVE_PLAIN_BODY, 12, theme::moss()).width(Length::Fill));
-            return col.into();
-        }
-
         col = col.push(space().height(Length::Fixed(14.0)));
         let status = self.drive_status.clone();
         let drive_busy = self.drive_busy;
@@ -6951,10 +6867,6 @@ impl App {
         let phone = contact
             .and_then(|contact| contact.phone_number.clone())
             .unwrap_or_default();
-        let encrypted = self
-            .user
-            .as_ref()
-            .is_none_or(|user| user.storage_mode == StorageMode::Encrypted);
 
         let identity = column![
             initials_avatar(&name, &chat.id, 44.0),
@@ -6990,9 +6902,7 @@ impl App {
             label("Vault", 11, theme::moss()),
             space().height(Length::Fixed(4.0)),
             medium(
-                if !encrypted {
-                    "Plain"
-                } else if self.dek.is_some() {
+                if self.dek.is_some() {
                     "Encrypted · unlocked"
                 } else {
                     "Encrypted · locked"
@@ -7002,11 +6912,7 @@ impl App {
             ),
             space().height(Length::Fixed(4.0)),
             label(
-                if encrypted {
-                    "The key is held in memory while unlocked and dropped on lock."
-                } else {
-                    "Messages are stored without encryption on this server."
-                },
+                "The key is held in memory while unlocked and dropped on lock.",
                 11,
                 theme::moss()
             ),
@@ -7162,29 +7068,18 @@ impl App {
                 theme::moss()
             ),
             space().height(Length::Fixed(10.0)),
-            if encrypted {
-                Element::from(
-                    row![
-                        button(label("Lock now", 11, theme::ink()))
-                            .padding(Padding::from([5, 8]))
-                            .style(theme::secondary)
-                            .on_press(Message::RequestConfirm(Confirm::Lock)),
-                        gap(6),
-                        button(label("Log out", 11, theme::danger_color()))
-                            .padding(Padding::from([5, 8]))
-                            .style(theme::danger_outline)
-                            .on_press(Message::RequestConfirm(Confirm::Logout)),
-                    ]
-                    .align_y(Alignment::Center),
-                )
-            } else {
-                Element::from(
-                    button(label("Log out", 11, theme::danger_color()))
-                        .padding(Padding::from([5, 8]))
-                        .style(theme::danger_outline)
-                        .on_press(Message::RequestConfirm(Confirm::Logout)),
-                )
-            },
+            row![
+                button(label("Lock now", 11, theme::ink()))
+                    .padding(Padding::from([5, 8]))
+                    .style(theme::secondary)
+                    .on_press(Message::RequestConfirm(Confirm::Lock)),
+                gap(6),
+                button(label("Log out", 11, theme::danger_color()))
+                    .padding(Padding::from([5, 8]))
+                    .style(theme::danger_outline)
+                    .on_press(Message::RequestConfirm(Confirm::Logout)),
+            ]
+            .align_y(Alignment::Center),
         ]
         .spacing(0);
 
@@ -7225,12 +7120,8 @@ impl App {
         if !status.pending {
             return space().into();
         }
-        let plain_mode = self
-            .user
-            .as_ref()
-            .is_some_and(|user| user.storage_mode == StorageMode::Plain);
-        let mode = backup::server_backup_action_mode(Some(&status), plain_mode);
-        let block_reason = backup::server_backup_block_reason(Some(&status), plain_mode);
+        let mode = backup::server_backup_action_mode(Some(&status));
+        let block_reason = backup::server_backup_block_reason(Some(&status));
         let busy = self.server_backup_busy || self.server_backup_delete_busy;
         let move_busy = self.server_backup_busy;
         let delete_busy = self.server_backup_delete_busy;
@@ -8119,53 +8010,6 @@ fn pref_minutes(
         })
         .collect();
     pref_segmented(title.as_str(), note, buttons)
-}
-
-fn storage_choice(
-    encrypted: bool,
-    title: &'static str,
-    description: &'static str,
-    message: Message,
-    selected: bool,
-) -> Element<'static, Message> {
-    let mark = if selected { "■" } else { "□" };
-    button(
-        row![column![
-            row![
-                glyph(
-                    mark,
-                    if selected {
-                        theme::signal_text()
-                    } else {
-                        theme::moss()
-                    }
-                ),
-                gap(7),
-                medium(title, 13, theme::ink()),
-                if encrypted {
-                    Element::from(gap(6))
-                } else {
-                    Element::from(space().width(Length::Fixed(0.0)))
-                },
-                if encrypted {
-                    Element::from(label("recommended", 9, theme::moss()))
-                } else {
-                    Element::from(space().width(Length::Fixed(0.0)))
-                },
-            ]
-            .align_y(Alignment::Center),
-            space().height(Length::Fixed(5.0)),
-            label(description, 11, theme::moss()).width(Length::Fill),
-        ]
-        .spacing(0)
-        .width(Length::Fill),]
-        .align_y(Alignment::Start),
-    )
-    .width(Length::Fill)
-    .padding(Padding::from([9, 11]))
-    .style(theme::choice(selected))
-    .on_press(message)
-    .into()
 }
 
 fn filter_button(

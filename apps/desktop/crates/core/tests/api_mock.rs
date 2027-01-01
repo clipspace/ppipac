@@ -456,6 +456,77 @@ async fn login_stores_token_and_returns_vault() {
 }
 
 #[tokio::test]
+async fn plain_login_and_session_responses_are_rejected_with_migration_guidance() {
+    use ppipac_desktop_core::error::ENCRYPTED_STORAGE_REQUIRED;
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/auth/login"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "user": {
+                "id": "u-plain",
+                "username": "legacy",
+                "storage_mode": "plain",
+                "created_at": "2026-12-02T18:00:00Z"
+            },
+            "token": "pp_plain",
+            "vault": { "mode": "plain", "version": 1 }
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/auth/session"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "user": {
+                "id": "u-plain",
+                "username": "legacy",
+                "storage_mode": "plain",
+                "created_at": "2026-12-02T18:00:00Z"
+            },
+            "expires_at": "2026-12-31T10:00:00Z",
+            "locked": false
+        })))
+        .mount(&server)
+        .await;
+
+    let client = ApiClient::new(&server.uri()).expect("client");
+    let login_error = client
+        .login("legacy", "password")
+        .await
+        .expect_err("plain login must be refused");
+    assert!(matches!(login_error, CoreError::EncryptedStorageRequired));
+    assert_eq!(login_error.code(), Some("encrypted_storage_required"));
+    assert!(login_error
+        .user_message()
+        .contains("Encrypted storage is required"));
+    assert!(login_error.user_message().contains("migrate"));
+    assert_eq!(client.token(), None, "rejected login must not keep a token");
+
+    client.set_token(Some("pp_legacy".to_owned()));
+    let session_error = client.session().await.expect_err("plain session refused");
+    assert!(matches!(session_error, CoreError::EncryptedStorageRequired));
+    assert_eq!(session_error.user_message(), ENCRYPTED_STORAGE_REQUIRED);
+}
+
+#[tokio::test]
+async fn plain_storage_conflict_code_maps_to_encrypted_storage_required() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/auth/login"))
+        .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+            "error": { "code": "plain_mode_unsupported", "message": "" }
+        })))
+        .mount(&server)
+        .await;
+    let client = ApiClient::new(&server.uri()).expect("client");
+    let error = client.login("legacy", "password").await.expect_err("409");
+    assert!(matches!(error, CoreError::EncryptedStorageRequired));
+    assert!(error
+        .user_message()
+        .contains("Encrypted storage is required"));
+}
+
+#[tokio::test]
 async fn sources_and_accounts_roundtrip() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -964,8 +1035,7 @@ async fn server_backup_routes_and_conflict_code_roundtrip() {
             "drive_configured": true,
             "drive_connected": true,
             "can_move": true,
-            "vault_locked": false,
-            "plain_mode": false
+            "vault_locked": false
         })))
         .mount(&server)
         .await;

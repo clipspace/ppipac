@@ -26,8 +26,6 @@ pub const COPY_EXPORT_BLOCKED: &str =
     "Export is blocked until the server backup is moved to Google Drive or deleted.";
 pub const DRIVE_POLICY_LEDE: &str = "Encrypted backups of your messages and files live in your own Google Drive. ppipac keeps no backups on the server; there is no backup until you connect Google Drive.";
 pub const DRIVE_PRIVACY: &str = "Google gets encrypted files with meaningless names, stored in the ppipac-backups folder. It can see your Google account, how many files there are, roughly how big they are and when they were uploaded. The name of a message backup also contains your ppipac username and the date.";
-pub const DRIVE_PLAIN_TITLE: &str = "Encrypted backups need an encrypted vault";
-pub const DRIVE_PLAIN_BODY: &str = "This account uses plain storage, so Google Drive backup is unavailable. Encrypted backups require an account with an encrypted vault.";
 pub const DRIVE_NOT_CONFIGURED_TITLE: &str =
     "Google Drive backup isn't configured on the server yet";
 pub const DRIVE_NOT_CONFIGURED_BODY: &str = "An administrator must register a Google OAuth app and set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and BACKUP_TOKEN_KEY on the server before you can connect Drive.";
@@ -40,7 +38,7 @@ pub enum ServerBackupActionMode {
     Move,
     /// The vault must be unlocked before a move can start.
     Unlock,
-    /// Plain mode, Drive not configured, or the server says it cannot move.
+    /// Drive not configured, or the server says it cannot move.
     Blocked,
 }
 
@@ -87,7 +85,6 @@ fn code_of(error: &CoreError) -> String {
 pub fn server_backup_error_message(error: &CoreError) -> String {
     let known = match code_of(error).as_str() {
         "drive_not_configured" => Some("Google Drive backup is not configured on this server yet. You can only delete the server backup."),
-        "plain_mode" | "plain_mode_unsupported" => Some("Google Drive backup is only available for encrypted vaults. This server backup can only be deleted."),
         "vault_locked" | "locked" => Some("Unlock the ppipac vault first, then try again."),
         "drive_not_connected" => Some("Connect Google Drive first, then try moving the backup again."),
         "reconnect_required" | "drive_auth_failed" => Some("Google Drive needs to be reconnected. Connect Google Drive again."),
@@ -118,9 +115,6 @@ pub fn server_backup_error_message(error: &CoreError) -> String {
 pub fn drive_error_message(error: &CoreError) -> String {
     let known = match code_of(error).as_str() {
         "drive_not_configured" => Some("Google Drive backup is not configured on this server yet."),
-        "plain_mode" | "plain_mode_unsupported" => {
-            Some("Google Drive backup is only available for encrypted vaults.")
-        }
         "vault_locked" | "locked" => {
             Some("Unlock the ppipac vault first, then try the backup again.")
         }
@@ -154,17 +148,11 @@ pub fn drive_error_message(error: &CoreError) -> String {
 
 /// What the primary gate/settings action should do for the current status.
 #[must_use]
-pub fn server_backup_action_mode(
-    status: Option<&ServerBackupStatus>,
-    plain_mode: bool,
-) -> ServerBackupActionMode {
+pub fn server_backup_action_mode(status: Option<&ServerBackupStatus>) -> ServerBackupActionMode {
     let Some(status) = status else {
         return ServerBackupActionMode::Blocked;
     };
     if !status.pending {
-        return ServerBackupActionMode::Blocked;
-    }
-    if plain_mode || status.plain_mode == Some(true) {
         return ServerBackupActionMode::Blocked;
     }
     if !status.drive_configured {
@@ -185,19 +173,10 @@ pub fn server_backup_action_mode(
 
 /// Reason shown above the disabled move button for a blocked status.
 #[must_use]
-pub fn server_backup_block_reason(
-    status: Option<&ServerBackupStatus>,
-    plain_mode: bool,
-) -> Option<String> {
+pub fn server_backup_block_reason(status: Option<&ServerBackupStatus>) -> Option<String> {
     let status = status?;
     if !status.pending {
         return None;
-    }
-    if plain_mode || status.plain_mode == Some(true) {
-        return Some(
-            "Google Drive backup is only available for encrypted vaults. This server backup can only be deleted."
-                .to_owned(),
-        );
     }
     if !status.drive_configured {
         return Some(
@@ -219,16 +198,11 @@ pub fn server_backup_block_reason(
 
 /// Whether a pending backup can be moved without asking the user anything.
 #[must_use]
-pub fn should_auto_move_server_backup(
-    status: Option<&ServerBackupStatus>,
-    plain_mode: bool,
-) -> bool {
+pub fn should_auto_move_server_backup(status: Option<&ServerBackupStatus>) -> bool {
     let Some(status) = status else {
         return false;
     };
     status.pending
-        && !plain_mode
-        && status.plain_mode != Some(true)
         && status.drive_configured
         && status.drive_connected
         && status.can_move
@@ -326,7 +300,6 @@ mod tests {
             drive_connected: true,
             can_move: true,
             vault_locked: Some(false),
-            plain_mode: Some(false),
         }
     }
 
@@ -345,35 +318,53 @@ mod tests {
         assert_eq!(status.files.len(), 1);
         assert_eq!(status.files[0].size_bytes, 10);
         assert_eq!(status.vault_locked, None);
-        assert_eq!(status.plain_mode, None);
         assert_eq!(status.signature(), "messages.db.bak-1:10");
         assert_eq!(ServerBackupStatus::empty().signature(), "");
+    }
+
+    #[test]
+    fn legacy_plain_mode_field_is_ignored() {
+        let status: ServerBackupStatus = serde_json::from_value(serde_json::json!({
+            "pending": true,
+            "files": [{"name": "messages.db.bak-1", "size_bytes": 10}],
+            "total_bytes": 10,
+            "drive_configured": true,
+            "drive_connected": true,
+            "can_move": true,
+            "vault_locked": false,
+            "plain_mode": true
+        }))
+        .expect("status");
+        assert_eq!(
+            server_backup_action_mode(Some(&status)),
+            ServerBackupActionMode::Move
+        );
     }
 
     #[test]
     fn action_mode_matches_web_and_mobile_rules() {
         let mut status = pending();
         assert_eq!(
-            server_backup_action_mode(Some(&status), false),
+            server_backup_action_mode(Some(&status)),
             ServerBackupActionMode::Move
         );
-        assert_eq!(server_backup_block_reason(Some(&status), false), None);
-        assert!(should_auto_move_server_backup(Some(&status), false));
+        assert_eq!(server_backup_block_reason(Some(&status)), None);
+        assert!(should_auto_move_server_backup(Some(&status)));
 
         status.drive_connected = false;
         assert_eq!(
-            server_backup_action_mode(Some(&status), false),
+            server_backup_action_mode(Some(&status)),
             ServerBackupActionMode::Connect
         );
-        assert_eq!(server_backup_block_reason(Some(&status), false), None);
-        assert!(!should_auto_move_server_backup(Some(&status), false));
+        assert_eq!(server_backup_block_reason(Some(&status)), None);
+        assert!(!should_auto_move_server_backup(Some(&status)));
 
         status.vault_locked = Some(true);
         assert_eq!(
-            server_backup_action_mode(Some(&status), false),
+            server_backup_action_mode(Some(&status)),
             ServerBackupActionMode::Unlock
         );
-        assert!(server_backup_block_reason(Some(&status), false)
+        assert!(server_backup_block_reason(Some(&status))
             .expect("reason")
             .contains("Unlock"));
 
@@ -381,42 +372,32 @@ mod tests {
         status.drive_connected = true;
         status.can_move = false;
         assert_eq!(
-            server_backup_action_mode(Some(&status), false),
+            server_backup_action_mode(Some(&status)),
             ServerBackupActionMode::Blocked
         );
-        assert!(server_backup_block_reason(Some(&status), false)
+        assert!(server_backup_block_reason(Some(&status))
             .expect("reason")
             .contains("can't be moved"));
-
-        let mut plain = pending();
-        plain.plain_mode = Some(true);
-        assert_eq!(
-            server_backup_action_mode(Some(&plain), false),
-            ServerBackupActionMode::Blocked
-        );
-        assert!(server_backup_block_reason(Some(&plain), false)
-            .expect("reason")
-            .contains("encrypted vaults"));
 
         let mut unconfigured = pending();
         unconfigured.drive_configured = false;
         assert_eq!(
-            server_backup_action_mode(Some(&unconfigured), false),
+            server_backup_action_mode(Some(&unconfigured)),
             ServerBackupActionMode::Blocked
         );
-        assert!(server_backup_block_reason(Some(&unconfigured), false)
+        assert!(server_backup_block_reason(Some(&unconfigured))
             .expect("reason")
             .contains("not configured"));
 
         let mut idle = pending();
         idle.pending = false;
         assert_eq!(
-            server_backup_action_mode(Some(&idle), false),
+            server_backup_action_mode(Some(&idle)),
             ServerBackupActionMode::Blocked
         );
-        assert_eq!(server_backup_block_reason(Some(&idle), false), None);
+        assert_eq!(server_backup_block_reason(Some(&idle)), None);
         assert_eq!(
-            server_backup_action_mode(None, false),
+            server_backup_action_mode(None),
             ServerBackupActionMode::Blocked
         );
     }
@@ -471,13 +452,6 @@ mod tests {
                     message: String::new(),
                 },
                 "not configured",
-            ),
-            (
-                CoreError::Conflict {
-                    code: "plain_mode_unsupported".to_owned(),
-                    message: String::new(),
-                },
-                "encrypted vaults",
             ),
             (
                 CoreError::Conflict {

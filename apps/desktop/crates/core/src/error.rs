@@ -4,6 +4,12 @@ use thiserror::Error;
 
 use crate::vault::VaultError;
 
+/// Copy shown whenever the server or a legacy account still points at plain
+/// storage. Kept in one place so the API, login flow and config migration all
+/// surface the same clear instruction.
+pub const ENCRYPTED_STORAGE_REQUIRED: &str =
+    "Encrypted storage is required. This account still uses legacy plain storage; migrate it, then sign in again.";
+
 #[derive(Debug, Clone, Error)]
 pub enum CoreError {
     #[error("network error: {0}")]
@@ -34,6 +40,8 @@ pub enum CoreError {
     AlreadyVoted,
     #[error("the bridge is unavailable")]
     BridgeUnavailable,
+    #[error("encrypted storage is required")]
+    EncryptedStorageRequired,
     #[error("could not decode the response: {0}")]
     Decode(String),
     #[error("invalid server URL: {0}")]
@@ -84,6 +92,7 @@ impl CoreError {
             Self::Gone => Some("gone"),
             Self::NotFound => Some("not_found"),
             Self::BridgeUnavailable => Some("bridge_unavailable"),
+            Self::EncryptedStorageRequired => Some("encrypted_storage_required"),
             Self::UnsupportedCapability(_) => Some("unsupported_capability"),
             Self::AccountNotFound => Some("account_not_found"),
             Self::PollClosed => Some("poll_closed"),
@@ -132,7 +141,14 @@ impl CoreError {
             Self::Locked => "The vault is locked. Unlock to continue.".to_owned(),
             Self::Gone => "This view-once media was already opened and is gone.".to_owned(),
             Self::NotFound => "That item no longer exists.".to_owned(),
-            Self::Conflict { message, .. } => message.clone(),
+            Self::Conflict { code, message } => {
+                if is_plain_storage_code(code) {
+                    ENCRYPTED_STORAGE_REQUIRED.to_owned()
+                } else {
+                    message.clone()
+                }
+            }
+            Self::EncryptedStorageRequired => ENCRYPTED_STORAGE_REQUIRED.to_owned(),
             Self::UnsupportedCapability(message) => {
                 if message.trim().is_empty() {
                     "This source does not support that action.".to_owned()
@@ -148,7 +164,13 @@ impl CoreError {
             Self::BridgeUnavailable => {
                 "The bridge is unavailable. Messages will sync when it reconnects.".to_owned()
             }
-            Self::Http { message, .. } => message.clone(),
+            Self::Http { code, message, .. } => {
+                if is_plain_storage_code(code) {
+                    ENCRYPTED_STORAGE_REQUIRED.to_owned()
+                } else {
+                    message.clone()
+                }
+            }
             Self::Decode(_) => {
                 "The server returned something this client could not read.".to_owned()
             }
@@ -161,3 +183,16 @@ impl CoreError {
 }
 
 pub type Result<T> = std::result::Result<T, CoreError>;
+
+/// Server or transport error codes that mean the account still uses the
+/// removed plain-storage mode.
+pub fn is_plain_storage_code(code: &str) -> bool {
+    matches!(
+        code.trim().to_ascii_lowercase().as_str(),
+        "plain_mode"
+            | "plain_mode_unsupported"
+            | "encrypted_storage_required"
+            | "vault_migration_required"
+            | "migration_required"
+    )
+}

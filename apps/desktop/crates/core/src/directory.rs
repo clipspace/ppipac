@@ -231,6 +231,7 @@ pub fn new_chat_error_message(error: &CoreError) -> String {
             message: _,
         } => (*status, code.as_str()),
         CoreError::Gone => (410, "gone"),
+        CoreError::EncryptedStorageRequired => (409, "encrypted_storage_required"),
         CoreError::Decode(_) => (500, "invalid_response"),
         CoreError::Url(_) => (400, "bad_request"),
         CoreError::Vault(_) => (423, "locked"),

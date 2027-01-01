@@ -128,10 +128,14 @@ impl ApiClient {
             .await
             .map_err(|error| CoreError::Network(error.to_string()))?;
         let response = check_response(response).await?;
-        response
-            .json::<T>()
+        let bytes = response
+            .bytes()
             .await
-            .map_err(|error| CoreError::Decode(error.to_string()))
+            .map_err(|error| CoreError::Decode(error.to_string()))?;
+        if payload_has_plain_storage(&bytes) {
+            return Err(CoreError::EncryptedStorageRequired);
+        }
+        serde_json::from_slice::<T>(&bytes).map_err(|error| CoreError::Decode(error.to_string()))
     }
 
     async fn execute_empty(&self, request: RequestBuilder) -> Result<()> {
@@ -884,6 +888,10 @@ async fn check_response(response: Response) -> Result<Response> {
                 .to_owned()
         });
 
+    if crate::error::is_plain_storage_code(&code) {
+        return Err(CoreError::EncryptedStorageRequired);
+    }
+
     Err(match code.as_str() {
         "unsupported_capability" => CoreError::UnsupportedCapability(message),
         "account_not_found" => CoreError::AccountNotFound,
@@ -911,6 +919,45 @@ async fn check_response(response: Response) -> Result<Response> {
             },
         },
     })
+}
+
+/// Reject any legacy plain-storage payload before typed decoding can silently
+/// ignore it. Covers `User.storage_mode == "plain"` and a plain vault object
+/// (`{"mode":"plain","version":1}`), including nested login/session/config
+/// responses.
+fn payload_has_plain_storage(bytes: &[u8]) -> bool {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return false;
+    };
+    json_has_plain_storage(&value)
+}
+
+fn json_has_plain_storage(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(map) => {
+            if map
+                .get("storage_mode")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|mode| mode.eq_ignore_ascii_case("plain"))
+            {
+                return true;
+            }
+            let mode_plain = map
+                .get("mode")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|mode| mode.eq_ignore_ascii_case("plain"));
+            if mode_plain
+                && (map.contains_key("version")
+                    || map.contains_key("kdf")
+                    || map.contains_key("wrapped_dek_b64"))
+            {
+                return true;
+            }
+            map.values().any(json_has_plain_storage)
+        }
+        serde_json::Value::Array(items) => items.iter().any(json_has_plain_storage),
+        _ => false,
+    }
 }
 
 fn status_code_name(status: StatusCode) -> &'static str {

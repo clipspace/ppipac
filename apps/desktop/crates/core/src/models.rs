@@ -168,7 +168,12 @@ pub struct Health {
 #[serde(rename_all = "snake_case")]
 pub enum StorageMode {
     Encrypted,
-    Plain,
+}
+
+impl Default for StorageMode {
+    fn default() -> Self {
+        Self::Encrypted
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -256,20 +261,12 @@ pub enum Vault {
         wrapped_dek_b64: String,
         verifier_b64: String,
     },
-    Plain {
-        version: u32,
-    },
 }
 
 impl Vault {
     #[must_use]
     pub fn is_encrypted(&self) -> bool {
         matches!(self, Self::Encrypted { .. })
-    }
-
-    #[must_use]
-    pub fn plain() -> Self {
-        Self::Plain { version: 1 }
     }
 }
 
@@ -293,8 +290,8 @@ pub struct SessionResponse {
     pub locked: bool,
 }
 
-/// Registration payload. The vault is omitted in plain mode when the server
-/// accepts the default, but we always send an explicit plain vault for clarity.
+/// Registration payload. Encrypted storage is mandatory; every new account
+/// sends an explicit encrypted vault.
 #[derive(Debug, Clone, Serialize)]
 pub struct RegisterRequest {
     pub username: String,
@@ -347,8 +344,6 @@ pub struct ServerBackupStatus {
     pub can_move: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vault_locked: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub plain_mode: Option<bool>,
 }
 
 impl ServerBackupStatus {
@@ -3673,5 +3668,39 @@ mod tests {
         assert!(!legacy.voice_note);
         assert!(legacy.waveform.is_none());
         assert!(legacy.transcription.is_none());
+    }
+
+    #[test]
+    fn plain_storage_user_and_vault_json_are_rejected() {
+        let plain_user = serde_json::json!({
+            "id": "u1",
+            "username": "alice",
+            "storage_mode": "plain",
+            "created_at": "2026-12-02T18:00:00Z"
+        });
+        assert!(serde_json::from_value::<User>(plain_user).is_err());
+        let plain_vault = serde_json::json!({ "mode": "plain", "version": 1 });
+        assert!(serde_json::from_value::<Vault>(plain_vault).is_err());
+    }
+
+    #[test]
+    fn register_request_always_serializes_encrypted_storage_and_vault() {
+        let created =
+            crate::vault::create_vault("alice", "correct horse", crate::vault::KdfCost::testing())
+                .expect("vault");
+        let request = RegisterRequest {
+            username: "alice".to_owned(),
+            password: "password".to_owned(),
+            storage_mode: StorageMode::Encrypted,
+            vault: Some(created.vault),
+        };
+        let value = serde_json::to_value(&request).expect("json");
+        assert_eq!(value["storage_mode"], "encrypted");
+        assert_eq!(value["vault"]["mode"], "encrypted");
+        assert!(value["vault"]["kdf"].is_object());
+        assert_eq!(
+            serde_json::to_string(&StorageMode::Encrypted).expect("mode"),
+            "\"encrypted\""
+        );
     }
 }

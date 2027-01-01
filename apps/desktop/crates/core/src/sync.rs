@@ -716,6 +716,13 @@ mod tests {
     use super::*;
     use crate::models::{ChatWithLastMessage, Contact, User};
 
+    fn sealed_cache() -> Cache {
+        let cache = Cache::open_in_memory().expect("cache");
+        let dek = crate::vault::SecretDek::new([9_u8; 32]);
+        cache.set_seal(Some(&dek), Some("alice"));
+        cache
+    }
+
     fn chat(id: &str) -> Chat {
         Chat {
             id: id.to_owned(),
@@ -809,7 +816,7 @@ mod tests {
 
     #[test]
     fn bootstrap_is_idempotent() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         let bootstrap = bootstrap();
         apply_bootstrap(&cache, &bootstrap).expect("first");
         apply_bootstrap(&cache, &bootstrap).expect("second");
@@ -825,7 +832,7 @@ mod tests {
 
     #[test]
     fn sync_merges_chats_messages_and_cursor() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         let sync = SyncResponse {
             chats: vec![chat("c1")],
             messages: vec![message("m2", "c1", "2026-12-02T18:01:00Z", "newer")],
@@ -847,7 +854,7 @@ mod tests {
 
     #[test]
     fn sync_removes_deleted_chats_and_their_messages() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         cache.upsert_chat(&chat("alias")).expect("chat");
         cache.upsert_chat(&chat("canon")).expect("chat");
         cache
@@ -878,7 +885,7 @@ mod tests {
 
     #[test]
     fn chat_deleted_ws_event_drops_cached_chat() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         cache.upsert_chat(&chat("alias")).expect("chat");
         cache
             .upsert_message(&message("m1", "alias", "2026-12-02T18:00:00Z", "old"))
@@ -897,7 +904,7 @@ mod tests {
 
     #[test]
     fn ws_echo_reconciles_optimistic_by_client_id() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         cache.upsert_chat(&chat("c1")).expect("chat");
         let mut local = optimistic_message("c1", "hello", None, false);
         local.client_id = Some("client-1".to_owned());
@@ -912,7 +919,7 @@ mod tests {
 
     #[test]
     fn ws_message_new_updates_cache() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         cache.upsert_chat(&chat("c1")).expect("chat");
         let event = WsEvent::MessageNew(message("m1", "c1", "2026-12-02T18:00:00Z", "hi"));
         assert!(apply_ws_event(&cache, &event).expect("apply"));
@@ -924,7 +931,7 @@ mod tests {
 
     #[test]
     fn receipt_updates_status() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         cache
             .upsert_message(&message("m1", "c1", "2026-12-02T18:00:00Z", "hi"))
             .expect("message");
@@ -943,7 +950,7 @@ mod tests {
 
     #[test]
     fn deleted_event_redacts_content() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         cache
             .upsert_message(&message("m1", "c1", "2026-12-02T18:00:00Z", "secret"))
             .expect("message");
@@ -961,7 +968,7 @@ mod tests {
 
     #[test]
     fn optimistic_message_reconciles() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         cache.upsert_chat(&chat("c1")).expect("chat");
         let local = optimistic_message("c1", "hello", None, false);
         assert!(is_optimistic(&local));
@@ -982,7 +989,7 @@ mod tests {
 
     #[test]
     fn accepted_pending_rows_are_stored_as_sent() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         cache.upsert_chat(&chat("c1")).expect("chat");
         let mut dispatched = message("m1", "c1", "2026-12-02T18:00:01Z", "hello");
         dispatched.direction = "outgoing".to_owned();
@@ -1005,7 +1012,7 @@ mod tests {
 
     #[test]
     fn failed_optimistic_message_stays_visible() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         let local = optimistic_message("c1", "hello", None, false);
         cache.upsert_message(&local).expect("local");
         let failed = mark_optimistic_failed(&cache, &local.id)
@@ -1042,7 +1049,7 @@ mod tests {
     #[test]
     fn failed_echo_keeps_optimistic_pending_mentions() {
         use crate::models::SyncResponse;
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         let mut optimistic = optimistic_message("c1", "@Anna hi", None, false);
         optimistic.client_id = Some("client-1".to_owned());
         optimistic.status = "failed".to_owned();
@@ -1083,7 +1090,7 @@ mod tests {
     #[test]
     fn sync_and_ws_requeue_unconfirmed_but_keep_permanent_and_dispatched_failures() {
         use crate::models::SyncResponse;
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
 
         let mut unconfirmed = message("m1", "c1", "2026-12-27T10:00:00Z", "hi");
         unconfirmed.client_id = Some("client-u".to_owned());
@@ -1132,7 +1139,7 @@ mod tests {
 
     #[test]
     fn cached_unconfirmed_rows_requeue_on_visibility() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         let mut failed = message("m1", "c1", "2026-12-27T10:00:00Z", "hi");
         failed.client_id = Some("client-1".to_owned());
         failed.direction = "outgoing".to_owned();
@@ -1151,7 +1158,7 @@ mod tests {
 
     #[test]
     fn queued_and_permanent_outbox_transitions_persist_metadata() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         let mut local = optimistic_message_in("c1", "hi", None, false, "local", None, None);
         local.client_id = Some("client-1".to_owned());
         local.raw_metadata = Some(serde_json::json!({
@@ -1191,7 +1198,7 @@ mod tests {
 
     #[test]
     fn paused_outbox_row_resumes_without_auto_retrying_while_paused() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         let mut local = optimistic_message_in("c1", "hi", None, false, "local", None, None);
         local.client_id = Some("client-1".to_owned());
         cache.upsert_message(&local).expect("local");
@@ -1215,7 +1222,7 @@ mod tests {
     #[test]
     fn sync_and_ws_failed_echoes_preserve_paused_optimistic_rows() {
         use crate::models::{ChatWithLastMessage, SyncResponse};
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         cache.upsert_chat(&chat("c1")).expect("chat");
         let mut local = optimistic_message_in("c1", "queued", None, false, "local", None, None);
         local.client_id = Some("client-1".to_owned());
@@ -1257,7 +1264,7 @@ mod tests {
             user: crate::models::User {
                 id: "u1".to_owned(),
                 username: "user".to_owned(),
-                storage_mode: crate::models::StorageMode::Plain,
+                storage_mode: crate::models::StorageMode::Encrypted,
                 created_at: "2026-12-27T10:00:00Z".to_owned(),
             },
             chats: vec![ChatWithLastMessage {
@@ -1306,7 +1313,7 @@ mod tests {
 
     #[test]
     fn stale_whatsapp_ws_event_is_ignored() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         let fresh = status_for("connected", true, "2026-12-30T10:00:10Z");
         cache.set_whatsapp_status(&fresh).expect("seed");
 
@@ -1376,7 +1383,7 @@ mod tests {
 
     #[test]
     fn sync_and_bootstrap_ignore_older_whatsapp_status() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         let fresh = status_for("connected", true, "2026-12-30T10:00:10Z");
         let mut bootstrap = bootstrap();
         bootstrap.whatsapp = Some(fresh.clone());
@@ -1420,7 +1427,7 @@ mod tests {
 
     #[test]
     fn stale_account_connection_event_is_ignored() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         cache
             .replace_accounts(&[account("a1", "connected", "2026-12-30T10:00:10Z")])
             .expect("seed");

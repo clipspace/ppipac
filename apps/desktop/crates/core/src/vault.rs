@@ -166,9 +166,7 @@ pub fn compute_verifier(dek: &[u8], username: &str) -> [u8; VERIFIER_BYTES] {
 
 #[must_use]
 pub fn verify_dek(vault: &Vault, dek: &[u8], username: &str) -> bool {
-    let Vault::Encrypted { verifier_b64, .. } = vault else {
-        return false;
-    };
+    let Vault::Encrypted { verifier_b64, .. } = vault;
     let Ok(expected) = STANDARD.decode(verifier_b64) else {
         return false;
     };
@@ -259,10 +257,7 @@ pub fn unlock_vault(vault: &Vault, pin: &str, username: &str) -> Result<SecretDe
         kdf,
         wrapped_dek_b64,
         ..
-    } = vault
-    else {
-        return Err(VaultError::InvalidVault);
-    };
+    } = vault;
 
     if kdf.algo != "argon2id" {
         return Err(VaultError::InvalidVault);
@@ -549,7 +544,6 @@ mod tests {
             STANDARD.encode(first),
             match &created.vault {
                 Vault::Encrypted { verifier_b64, .. } => verifier_b64.clone(),
-                Vault::Plain { .. } => unreachable!(),
             }
         );
     }
@@ -563,11 +557,9 @@ mod tests {
     }
 
     #[test]
-    fn plain_vault_cannot_be_unlocked() {
-        assert_eq!(
-            unlock_vault(&Vault::plain(), "anything", "alice"),
-            Err(VaultError::InvalidVault)
-        );
+    fn plain_vault_json_is_rejected() {
+        let plain = serde_json::json!({"mode": "plain", "version": 1});
+        assert!(serde_json::from_value::<Vault>(plain).is_err());
     }
 
     #[test]
@@ -578,10 +570,7 @@ mod tests {
             kdf,
             wrapped_dek_b64,
             verifier_b64,
-        } = created.vault
-        else {
-            unreachable!()
-        };
+        } = created.vault;
         let mut bytes = STANDARD.decode(wrapped_dek_b64).expect("b64");
         let last = bytes.len() - 1;
         bytes[last] ^= 0x01;
@@ -625,10 +614,7 @@ mod tests {
             wrapped_dek_b64,
             verifier_b64,
             ..
-        } = &created.vault
-        else {
-            unreachable!()
-        };
+        } = &created.vault;
 
         assert_eq!(kdf.salt_b64, "BwcHBwcHBwcHBwcHBwcHBw==");
         assert_eq!(verifier_b64, "yjzaN75Ne4NtE3fQAx1KLYGkggb6/3GLmLMIFbd0cU0=");
@@ -753,10 +739,7 @@ mod tests {
             mut kdf,
             wrapped_dek_b64,
             verifier_b64,
-        } = created.vault
-        else {
-            unreachable!()
-        };
+        } = created.vault;
         kdf.kek_source = Some("password".to_owned());
         assert!(vault_uses_password(&Vault::Encrypted {
             version,
@@ -764,6 +747,5 @@ mod tests {
             wrapped_dek_b64,
             verifier_b64,
         }));
-        assert!(!vault_uses_password(&Vault::plain()));
     }
 }

@@ -112,9 +112,6 @@ struct CacheSeal {
 pub struct Cache {
     connection: Arc<Mutex<Connection>>,
     seal: Arc<Mutex<Option<CacheSeal>>>,
-    /// True for encrypted accounts even while locked, so a late background
-    /// task can never fall back to writing plaintext into the cache.
-    seal_required: Arc<Mutex<bool>>,
 }
 
 impl std::fmt::Debug for Cache {
@@ -154,7 +151,6 @@ impl Cache {
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
             seal: Arc::new(Mutex::new(None)),
-            seal_required: Arc::new(Mutex::new(false)),
         })
     }
 
@@ -168,12 +164,13 @@ impl Cache {
     /* At-rest cache sealing                                                 */
     /* --------------------------------------------------------------------- */
 
-    /// Enable or clear at-rest sealing for encrypted accounts. With a DEK and
-    /// user id every content-bearing JSON/text value is sealed with
+    /// Enable or clear at-rest sealing with the unlocked vault key. With a DEK
+    /// and user id every content-bearing JSON/text value is sealed with
     /// XChaCha20-Poly1305 (same construction as web `sealCachePayload`).
     /// Legacy plaintext rows are purged on enable so no raw content lingers.
     /// Passing `None` clears the in-memory key; sealed rows stay on disk and
-    /// become unreadable until the same vault key opens them again.
+    /// become unreadable until the same vault key opens them again. Content
+    /// writes are always refused while no key is loaded.
     pub fn set_seal(&self, dek: Option<&SecretDek>, user_id: Option<&str>) {
         let next = match (dek, user_id) {
             (Some(dek), Some(user_id)) if !user_id.trim().is_empty() => Some(CacheSeal {
@@ -191,31 +188,8 @@ impl Cache {
             *guard = next;
         }
         if enabled {
-            *self
-                .seal_required
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
             let _ = self.purge_unsealed_content();
         }
-    }
-
-    /// Mark whether cached content must always be sealed (encrypted accounts).
-    /// Keeping this true after the DEK is dropped blocks late tasks from
-    /// silently writing plaintext while the vault is locked.
-    pub fn set_seal_required(&self, required: bool) {
-        let mut guard = self
-            .seal_required
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *guard = required;
-    }
-
-    #[must_use]
-    fn sealing_required(&self) -> bool {
-        *self
-            .seal_required
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     #[must_use]
@@ -239,26 +213,15 @@ impl Cache {
                 let sealed = seal_cache_payload(&seal.dek, &seal.user_id, plaintext.as_bytes());
                 Ok(format!("{SEALED_PREFIX}{sealed}"))
             }
-            None if self.sealing_required() => Err(CoreError::Locked),
-            None => Ok(plaintext.to_owned()),
+            None => Err(CoreError::Locked),
         }
     }
 
     fn open_text(&self, stored: &str) -> Option<String> {
-        match self.current_seal() {
-            Some(seal) => {
-                let sealed = stored.strip_prefix(SEALED_PREFIX)?;
-                let bytes = open_cache_payload(&seal.dek, &seal.user_id, sealed)?;
-                String::from_utf8(bytes).ok()
-            }
-            None => {
-                if self.sealing_required() || stored.starts_with(SEALED_PREFIX) {
-                    None
-                } else {
-                    Some(stored.to_owned())
-                }
-            }
-        }
+        let seal = self.current_seal()?;
+        let sealed = stored.strip_prefix(SEALED_PREFIX)?;
+        let bytes = open_cache_payload(&seal.dek, &seal.user_id, sealed)?;
+        String::from_utf8(bytes).ok()
     }
 
     fn seal_json<T: Serialize>(&self, value: &T) -> Result<String> {
@@ -1339,7 +1302,7 @@ mod tests {
 
     #[test]
     fn chats_and_messages_roundtrip() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         cache.upsert_chat(&chat("c1")).expect("chat");
         let mut entry = ChatWithLastMessage {
             chat: chat("c1"),
@@ -1375,7 +1338,7 @@ mod tests {
 
     #[test]
     fn upsert_is_idempotent() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         let mut original = message("m1", "c1", "2026-12-02T18:00:01Z");
         cache.upsert_message(&original).expect("message");
 
@@ -1390,7 +1353,7 @@ mod tests {
 
     #[test]
     fn deleted_content_is_redacted() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         cache
             .upsert_message(&message("m1", "c1", "2026-12-02T18:00:01Z"))
             .expect("message");
@@ -1405,7 +1368,7 @@ mod tests {
 
     #[test]
     fn cursor_and_settings_persist() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         assert_eq!(cache.cursor().expect("cursor"), None);
         cache.set_cursor("2026-12-02T18:00:00Z").expect("set");
         assert_eq!(
@@ -1421,7 +1384,7 @@ mod tests {
 
     #[test]
     fn receipt_status_updates() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         cache
             .upsert_message(&message("m1", "c1", "2026-12-02T18:00:01Z"))
             .expect("message");
@@ -1491,7 +1454,7 @@ mod tests {
 
     #[test]
     fn accounts_replace_and_status_update() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         cache
             .replace_accounts(&[account("a1", "connected"), account("a2", "error")])
             .expect("accounts");
@@ -1514,7 +1477,7 @@ mod tests {
 
     #[test]
     fn polls_roundtrip_with_messages() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         cache.upsert_chat(&chat("c1")).expect("chat");
         let mut message = message("m1", "c1", "2026-12-02T18:00:01Z");
         message.kind = "poll".to_owned();
@@ -1533,7 +1496,7 @@ mod tests {
 
     #[test]
     fn chat_meta_drafts_and_stars_persist() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         let mut meta = ChatMeta::new("c1");
         meta.pinned = true;
         meta.muted = true;
@@ -1560,7 +1523,7 @@ mod tests {
 
     #[test]
     fn removing_a_chat_clears_messages_meta_drafts_stars_and_polls() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         cache.upsert_chat(&chat("c1")).expect("chat");
         let mut message = message("m1", "c1", "2026-12-02T18:00:01Z");
         message.kind = "poll".to_owned();
@@ -1580,7 +1543,7 @@ mod tests {
 
     #[test]
     fn finds_and_removes_optimistic_rows_by_client_id() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         let mut local = message("local-1", "c1", "2026-12-02T18:00:01Z");
         local.direction = "outgoing".to_owned();
         local.status = "pending".to_owned();
@@ -1602,7 +1565,7 @@ mod tests {
 
     #[test]
     fn searches_cached_message_text() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         cache
             .upsert_message(&message("m1", "c1", "2026-12-02T18:00:01Z"))
             .expect("message");
@@ -1624,6 +1587,42 @@ mod tests {
                 .expect("vault")
                 .dek;
         (one, two)
+    }
+
+    fn sealed_cache() -> Cache {
+        let cache = Cache::open_in_memory().expect("cache");
+        let (dek, _) = test_dek();
+        cache.set_seal(Some(&dek), Some("alice"));
+        cache
+    }
+
+    fn insert_legacy_plaintext_rows(cache: &Cache) {
+        let chat_json = serde_json::to_string(&chat("c1")).expect("chat json");
+        let message_json =
+            serde_json::to_string(&message("legacy-secret", "c1", "2026-12-02T18:00:01Z"))
+                .expect("message json");
+        let connection = cache.lock();
+        connection
+            .execute(
+                "INSERT INTO chats (id, json, last_message_at, unread_count)
+                 VALUES ('c1', ?1, NULL, 0)",
+                params![chat_json],
+            )
+            .expect("legacy chat");
+        connection
+            .execute(
+                "INSERT INTO messages (id, chat_id, timestamp, json)
+                 VALUES ('legacy-secret', 'c1', '2026-12-02T18:00:01Z', ?1)",
+                params![message_json],
+            )
+            .expect("legacy message");
+        connection
+            .execute(
+                "INSERT INTO drafts (chat_id, text, updated_at)
+                 VALUES ('c1', 'old plaintext draft', '2026-12-02T18:00:01Z')",
+                [],
+            )
+            .expect("legacy draft");
     }
 
     #[test]
@@ -1710,15 +1709,20 @@ mod tests {
     #[test]
     fn enabling_seal_purges_legacy_plaintext_rows() {
         let cache = Cache::open_in_memory().expect("cache");
-        cache.upsert_chat(&chat("c1")).expect("chat");
-        cache
-            .upsert_message(&message("m1", "c1", "2026-12-02T18:00:01Z"))
-            .expect("message");
-        cache.set_draft("c1", "old plaintext").expect("draft");
+        insert_legacy_plaintext_rows(&cache);
+        // Without a key the legacy plaintext rows are unreadable and no new
+        // unsealed content can be written.
+        assert!(cache.load_chats().expect("chats").is_empty());
+        assert!(cache.get_message("legacy-secret").expect("get").is_none());
+        assert!(cache.draft("c1").expect("draft").is_none());
+        assert!(matches!(
+            cache.upsert_chat(&chat("c1")),
+            Err(CoreError::Locked)
+        ));
         let (dek, _) = test_dek();
         cache.set_seal(Some(&dek), Some("alice"));
         assert!(cache.load_chats().expect("chats").is_empty());
-        assert!(cache.get_message("m1").expect("get").is_none());
+        assert!(cache.get_message("legacy-secret").expect("get").is_none());
         assert!(cache.draft("c1").expect("draft").is_none());
 
         // New writes after enabling are sealed and readable.
@@ -1732,7 +1736,7 @@ mod tests {
 
     #[test]
     fn lock_purge_drops_chats_but_keeps_queued_outbox() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = sealed_cache();
         let (dek, _) = test_dek();
         cache.set_seal(Some(&dek), Some("alice"));
         cache.upsert_chat(&chat("c1")).expect("chat");
@@ -1769,11 +1773,7 @@ mod tests {
         let path = dir.path().join("cache.sqlite3");
         {
             let cache = Cache::open(&path).expect("cache");
-            cache.upsert_chat(&chat("c1")).expect("chat");
-            cache
-                .upsert_message(&message("legacy-secret", "c1", "2026-12-02T18:00:01Z"))
-                .expect("message");
-            cache.set_draft("c1", "old plaintext draft").expect("draft");
+            insert_legacy_plaintext_rows(&cache);
         }
         let (dek, _) = test_dek();
         {
@@ -1794,13 +1794,9 @@ mod tests {
 
     #[test]
     fn locked_encrypted_cache_refuses_plaintext_writes_from_late_tasks() {
-        let cache = Cache::open_in_memory().expect("cache");
-        let (dek, _) = test_dek();
-        cache.set_seal(Some(&dek), Some("alice"));
+        let cache = sealed_cache();
         cache.set_seal(None, None);
         assert!(!cache.has_seal());
-        // `set_seal(Some)` set required=true; dropping the key keeps it true.
-        assert!(cache.sealing_required());
         assert!(matches!(
             cache.upsert_chat(&chat("c1")),
             Err(CoreError::Locked)
@@ -1815,9 +1811,8 @@ mod tests {
         ));
         assert!(cache.get_message("m1").expect("read").is_none());
 
-        // Plain accounts opt out explicitly and persist normally again.
-        cache.set_seal_required(false);
-        cache.upsert_chat(&chat("c1")).expect("plain chat");
-        assert_eq!(cache.load_chats().expect("chats").len(), 1);
+        // There is no plaintext opt-out: an unkeyed cache stays locked.
+        cache.upsert_chat(&chat("c1")).expect_err("plaintext write");
+        assert!(cache.load_chats().expect("chats").is_empty());
     }
 }

@@ -139,6 +139,11 @@ pub struct DesktopConfig {
     /// `serverCheckPending`.
     #[serde(default)]
     pub server_check_pending: bool,
+    /// Set by [`ConfigStore::load`] when the file on disk described a legacy
+    /// plain-storage session. Never written back; the app refuses that
+    /// session and surfaces encrypted-storage guidance instead.
+    #[serde(skip)]
+    pub legacy_plain_storage: bool,
 }
 
 impl std::fmt::Debug for DesktopConfig {
@@ -156,6 +161,7 @@ impl std::fmt::Debug for DesktopConfig {
             .field("check_updates", &self.check_updates)
             .field("update_prefs", &self.update_prefs)
             .field("server_check_pending", &self.server_check_pending)
+            .field("legacy_plain_storage", &self.legacy_plain_storage)
             .finish()
     }
 }
@@ -175,6 +181,7 @@ impl Default for DesktopConfig {
             check_updates: true,
             update_prefs: UpdatePrefs::default(),
             server_check_pending: false,
+            legacy_plain_storage: false,
         }
     }
 }
@@ -247,9 +254,22 @@ impl ConfigStore {
             return Ok(DesktopConfig::default());
         }
         let bytes = fs::read(&self.path).map_err(|error| CoreError::Io(error.to_string()))?;
-        let mut config: DesktopConfig =
+        let mut value: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|error| CoreError::Decode(error.to_string()))?;
-        if migrate_appearance(&mut config) {
+        let legacy_plain = has_legacy_plain_storage(&value);
+        if legacy_plain {
+            // Refuse the legacy plain session in memory without rewriting or
+            // deleting the stored file. The user can sign in after migration.
+            if let Some(object) = value.as_object_mut() {
+                object.remove("token");
+                object.remove("vault");
+                object.remove("user");
+            }
+        }
+        let mut config: DesktopConfig =
+            serde_json::from_value(value).map_err(|error| CoreError::Decode(error.to_string()))?;
+        config.legacy_plain_storage = legacy_plain;
+        if !legacy_plain && migrate_appearance(&mut config) {
             // Persist the migration immediately so the version marker stays
             // consistent on disk even if the app exits before the next `save`.
             self.save(&config)?;
@@ -281,6 +301,22 @@ impl ConfigStore {
             Err(error) => Err(CoreError::Io(error.to_string())),
         }
     }
+}
+
+/// Detect a config written by the removed plain-storage mode. Both the user
+/// snapshot (`storage_mode: "plain"`) and a plain vault (`mode: "plain"`) mark
+/// the session as legacy so the app can refuse it with guidance instead of
+/// silently dropping the server/session details.
+fn has_legacy_plain_storage(value: &serde_json::Value) -> bool {
+    let plain_user = value
+        .pointer("/user/storage_mode")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|mode| mode.eq_ignore_ascii_case("plain"));
+    let plain_vault = value
+        .pointer("/vault/mode")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|mode| mode.eq_ignore_ascii_case("plain"));
+    plain_user || plain_vault
 }
 
 /// One-time appearance migration for configs written before YORD existed.
@@ -411,6 +447,27 @@ mod tests {
         let debug = format!("{config:?}");
         assert!(!debug.contains("pp_secret"));
         assert!(debug.contains("<redacted>"));
+    }
+
+    #[test]
+    fn legacy_plain_storage_session_is_refused_without_rewriting_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("desktop.json");
+        let raw = r#"{"server_url":"https://pp.example","token":"pp_secret","username":"alice","user":{"id":"u1","username":"alice","storage_mode":"plain","created_at":"2026-12-02T18:00:00Z"},"vault":{"mode":"plain","version":1}}"#;
+        std::fs::write(&path, raw).expect("write");
+        let store = ConfigStore::new(&path);
+        let loaded = store.load().expect("load");
+        assert!(loaded.legacy_plain_storage);
+        assert_eq!(loaded.server_url, "https://pp.example");
+        assert_eq!(loaded.username.as_deref(), Some("alice"));
+        assert_eq!(loaded.token, None);
+        assert_eq!(loaded.user, None);
+        assert_eq!(loaded.vault, None);
+        // The stored file is left untouched so nothing is silently lost.
+        assert_eq!(std::fs::read_to_string(&path).expect("raw"), raw);
+
+        let json = serde_json::to_value(&loaded).expect("serialize");
+        assert!(json.get("legacy_plain_storage").is_none());
     }
 
     #[test]

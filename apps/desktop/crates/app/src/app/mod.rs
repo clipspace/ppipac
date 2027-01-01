@@ -24,7 +24,7 @@ use ppipac_desktop_core::directory::{
     resolve_contact_action, DIRECTORY_DEBOUNCE_MS,
 };
 use ppipac_desktop_core::emoji_palette::CustomEmojiPalette;
-use ppipac_desktop_core::error::CoreError;
+use ppipac_desktop_core::error::{CoreError, ENCRYPTED_STORAGE_REQUIRED};
 use ppipac_desktop_core::media::{self, MediaRefreshReason, MediaRetryState};
 use ppipac_desktop_core::models::{
     build_credentials_for_mode, can_create_poll_in_chat, cycle_pin_index,
@@ -549,7 +549,7 @@ pub struct Attachment {
 pub struct RegisterOutcome {
     pub auth: AuthResponse,
     pub vault: Vault,
-    pub dek: Option<SecretDek>,
+    pub dek: SecretDek,
 }
 
 /// Result of a local vault unlock. `server_check_pending` means the key was
@@ -601,7 +601,6 @@ pub enum Message {
     RegisterPassword(String),
     RegisterPin(String),
     RegisterPinConfirm(String),
-    RegisterMode(StorageMode),
     SubmitRegister,
     RegisterDone(Result<RegisterOutcome, String>),
     PinInput(String),
@@ -1062,7 +1061,6 @@ pub struct App {
     pub register_password: String,
     pub register_pin: String,
     pub register_pin_confirm: String,
-    pub register_mode: StorageMode,
     pub pin_input: String,
     pub auth_error: Option<String>,
     pub auth_busy: bool,
@@ -1315,7 +1313,6 @@ impl App {
             register_password: String::new(),
             register_pin: String::new(),
             register_pin_confirm: String::new(),
-            register_mode: StorageMode::Encrypted,
             pin_input: String::new(),
             auth_error: None,
             auth_busy: false,
@@ -1460,6 +1457,16 @@ impl App {
         app.reduce_motion = app.config.reduce_motion;
         app.user = app.config.user.clone();
         app.vault = app.config.vault.clone();
+        if app.config.legacy_plain_storage {
+            // A legacy plain-storage session is refused: never open plain
+            // storage or delete the stored file; ask the user to migrate and
+            // sign in again.
+            app.config.token = None;
+            app.config.vault = None;
+            app.config.user = None;
+            app.screen = Screen::Login;
+            app.auth_error = Some(ENCRYPTED_STORAGE_REQUIRED.to_owned());
+        }
         app
     }
 
@@ -1708,10 +1715,10 @@ impl App {
                         self.config.vault = None;
                         self.config.user = None;
                         self.config.server_check_pending = false;
+                        self.config.legacy_plain_storage = false;
                         self.api = Some(client);
                         self.reset_backup_state();
                         self.cache.set_seal(None, None);
-                        self.cache.set_seal_required(false);
                         let _ = self.cache.clear();
                         let _ = self
                             .cache
@@ -1787,6 +1794,10 @@ impl App {
                 self.auth_busy = false;
                 match result {
                     Ok(login) => {
+                        if !login.vault.is_encrypted() {
+                            self.auth_error = Some(ENCRYPTED_STORAGE_REQUIRED.to_owned());
+                            return Task::none();
+                        }
                         self.auth_epoch = self.auth_epoch.wrapping_add(1);
                         self.login_password.clear();
                         self.user = Some(login.user.clone());
@@ -1796,23 +1807,18 @@ impl App {
                         self.config.vault = Some(login.vault.clone());
                         self.config.user = Some(login.user.clone());
                         self.config.server_check_pending = false;
+                        self.config.legacy_plain_storage = false;
                         self.unlock_notice = None;
                         if let Some(api) = &self.api {
                             api.set_token(Some(login.token.clone()));
                         }
                         let _ = self.store.save(&self.config);
-                        let task = if login.vault.is_encrypted() {
-                            self.cache.set_seal(None, None);
-                            self.cache.set_seal_required(true);
-                            self.screen = Screen::Unlock;
-                            self.pin_input.clear();
-                            self.auth_error = None;
-                            self.start_screen_fade();
-                            Task::none()
-                        } else {
-                            self.enter_workspace()
-                        };
-                        return task;
+                        self.cache.set_seal(None, None);
+                        self.screen = Screen::Unlock;
+                        self.pin_input.clear();
+                        self.auth_error = None;
+                        self.start_screen_fade();
+                        return Task::none();
                     }
                     Err(error) => {
                         self.auth_error = Some(error);
@@ -1836,10 +1842,6 @@ impl App {
                 self.register_pin_confirm = value;
                 Task::none()
             }
-            Message::RegisterMode(mode) => {
-                self.register_mode = mode;
-                Task::none()
-            }
             Message::SubmitRegister => {
                 if self.auth_busy {
                     return Task::none();
@@ -1850,21 +1852,18 @@ impl App {
                 };
                 let username = self.register_username.trim().to_owned();
                 let password = self.register_password.clone();
-                let mode = self.register_mode;
                 if username.is_empty() || password.is_empty() {
                     self.auth_error = Some("Choose a username and password.".to_owned());
                     return Task::none();
                 }
-                if mode == StorageMode::Encrypted {
-                    if !vault::pin_meets_minimum(&self.register_pin) {
-                        self.auth_error =
-                            Some("Use a vault PIN of at least six characters.".to_owned());
-                        return Task::none();
-                    }
-                    if self.register_pin != self.register_pin_confirm {
-                        self.auth_error = Some("The vault PINs do not match.".to_owned());
-                        return Task::none();
-                    }
+                if !vault::pin_meets_minimum(&self.register_pin) {
+                    self.auth_error =
+                        Some("Use a vault PIN of at least six characters.".to_owned());
+                    return Task::none();
+                }
+                if self.register_pin != self.register_pin_confirm {
+                    self.auth_error = Some("The vault PINs do not match.".to_owned());
+                    return Task::none();
                 }
                 let pin = self.register_pin.clone();
                 self.auth_busy = true;
@@ -1887,48 +1886,37 @@ impl App {
                         if !check.available {
                             return Err("That username is already taken on this server.".to_owned());
                         }
-                        let created = if mode == StorageMode::Encrypted {
-                            let username = username.clone();
-                            Some(
-                                tokio::task::spawn_blocking(move || {
-                                    vault::create_vault(
-                                        &username,
-                                        &pin,
-                                        vault::KdfCost::default_cost(),
-                                    )
-                                })
-                                .await
-                                .map_err(|error| format!("Vault creation failed: {error}"))?
-                                .map_err(|error| error.to_string())?,
+                        let username_for_vault = username.clone();
+                        let created = tokio::task::spawn_blocking(move || {
+                            vault::create_vault(
+                                &username_for_vault,
+                                &pin,
+                                vault::KdfCost::default_cost(),
                             )
-                        } else {
-                            None
-                        };
+                        })
+                        .await
+                        .map_err(|error| format!("Vault creation failed: {error}"))?
+                        .map_err(|error| error.to_string())?;
 
                         let request = ppipac_desktop_core::models::RegisterRequest {
                             username: username.clone(),
                             password,
-                            storage_mode: mode,
-                            vault: created.as_ref().map(|created| created.vault.clone()),
+                            storage_mode: StorageMode::Encrypted,
+                            vault: Some(created.vault.clone()),
                         };
                         let auth = api
                             .register(&request)
                             .await
                             .map_err(|error| error.user_message())?;
 
-                        if let Some(created) = &created {
-                            let encoded = created.dek.to_base64();
-                            api.unlock(encoded.as_str())
-                                .await
-                                .map_err(|error| error.user_message())?;
-                        }
+                        let encoded = created.dek.to_base64();
+                        api.unlock(encoded.as_str())
+                            .await
+                            .map_err(|error| error.user_message())?;
 
                         Ok(RegisterOutcome {
-                            vault: created
-                                .as_ref()
-                                .map(|created| created.vault.clone())
-                                .unwrap_or_else(Vault::plain),
-                            dek: created.map(|created| created.dek),
+                            vault: created.vault,
+                            dek: created.dek,
                             auth,
                         })
                     },
@@ -1945,12 +1933,13 @@ impl App {
                         self.register_password.clear();
                         self.user = Some(outcome.auth.user.clone());
                         self.vault = Some(outcome.vault.clone());
-                        self.dek = outcome.dek;
+                        self.dek = Some(outcome.dek);
                         self.config.token = Some(outcome.auth.token.clone());
                         self.config.username = Some(outcome.auth.user.username.clone());
                         self.config.vault = Some(outcome.vault);
                         self.config.user = Some(outcome.auth.user.clone());
                         self.config.server_check_pending = false;
+                        self.config.legacy_plain_storage = false;
                         self.unlock_notice = None;
                         if let Some(api) = &self.api {
                             api.set_token(Some(outcome.auth.token));
@@ -2099,44 +2088,40 @@ impl App {
                     self.config.user = Some(session.user.clone());
                     self.config.username = Some(session.user.username.clone());
                     let _ = self.store.save(&self.config);
-                    if session.user.storage_mode == StorageMode::Encrypted {
-                        self.cache.set_seal(None, None);
-                        self.cache.set_seal_required(true);
-                        if self.vault.as_ref().is_some_and(Vault::is_encrypted) {
-                            self.screen = Screen::Unlock;
-                            self.auth_error = None;
-                            self.unlock_notice = self.config.server_check_pending.then(|| {
-                                "Unlocked on this device. The server will confirm the key once you're back online."
-                                    .to_owned()
-                            });
-                            self.start_screen_fade();
-                            Task::none()
-                        } else {
-                            self.config.token = None;
-                            self.config.vault = None;
-                            self.config.server_check_pending = false;
-                            let _ = self.store.save(&self.config);
-                            if let Some(api) = &self.api {
-                                api.set_token(None);
-                            }
-                            self.screen = Screen::Login;
-                            self.auth_error =
-                                Some("Sign in to fetch your encrypted vault.".to_owned());
-                            Task::none()
-                        }
+                    self.cache.set_seal(None, None);
+                    if self.vault.as_ref().is_some_and(Vault::is_encrypted) {
+                        self.screen = Screen::Unlock;
+                        self.auth_error = None;
+                        self.unlock_notice = self.config.server_check_pending.then(|| {
+                            "Unlocked on this device. The server will confirm the key once you're back online."
+                                .to_owned()
+                        });
+                        self.start_screen_fade();
+                        Task::none()
                     } else {
+                        self.config.token = None;
+                        self.config.vault = None;
                         self.config.server_check_pending = false;
-                        self.enter_workspace()
+                        let _ = self.store.save(&self.config);
+                        if let Some(api) = &self.api {
+                            api.set_token(None);
+                        }
+                        self.screen = Screen::Login;
+                        self.auth_error = Some("Sign in to fetch your encrypted vault.".to_owned());
+                        Task::none()
                     }
                 }
                 Err(error) if error.is_unauthorized() => {
                     self.session_lost();
                     Task::none()
                 }
+                Err(error) if matches!(error, CoreError::EncryptedStorageRequired) => {
+                    self.plain_session_refused();
+                    Task::none()
+                }
                 Err(error) => {
                     // Server unreachable (or another non-401 failure): keep the
-                    // cached session. Encrypted accounts go to local unlock,
-                    // plain accounts open the cached workspace immediately.
+                    // cached session and go to local unlock.
                     self.restore_offline_session(&error)
                 }
             },
@@ -2220,9 +2205,7 @@ impl App {
                     Ok(status) => {
                         self.server_backup_load_error = None;
                         let pending = status.pending;
-                        let plain_mode = self.plain_storage();
-                        let auto_move =
-                            backup::should_auto_move_server_backup(Some(&status), plain_mode);
+                        let auto_move = backup::should_auto_move_server_backup(Some(&status));
                         let signature = status.signature();
                         self.server_backup = Some(status);
                         self.server_backup_next_poll =
@@ -2274,8 +2257,7 @@ impl App {
                 if self.server_backup_busy || self.server_backup_delete_busy {
                     return Task::none();
                 }
-                let plain_mode = self.plain_storage();
-                match backup::server_backup_action_mode(self.server_backup.as_ref(), plain_mode) {
+                match backup::server_backup_action_mode(self.server_backup.as_ref()) {
                     backup::ServerBackupActionMode::Connect => {
                         return self.update(Message::DriveConnect);
                     }
@@ -2285,16 +2267,14 @@ impl App {
                         return Task::none();
                     }
                     backup::ServerBackupActionMode::Blocked => {
-                        self.server_backup_error = backup::server_backup_block_reason(
-                            self.server_backup.as_ref(),
-                            plain_mode,
-                        )
-                        .or_else(|| {
-                            Some(
+                        self.server_backup_error =
+                            backup::server_backup_block_reason(self.server_backup.as_ref())
+                                .or_else(|| {
+                                    Some(
                                 "This server backup can't be moved to Google Drive right now."
                                     .to_owned(),
                             )
-                        });
+                                });
                         return Task::none();
                     }
                     backup::ServerBackupActionMode::Move => {}
@@ -2419,9 +2399,6 @@ impl App {
                     }
                     Err(error) => {
                         self.drive_error = Some(backup::drive_error_message(&error));
-                        if matches!(error.code(), Some("plain_mode_unsupported")) {
-                            return self.refresh_server_backup();
-                        }
                     }
                 }
                 Task::none()
@@ -2435,10 +2412,8 @@ impl App {
                         self.drive_error = None;
                     }
                     Err(error)
-                        if matches!(
-                            error.code(),
-                            Some("plain_mode_unsupported" | "drive_not_configured")
-                        ) || backup::is_server_backup_unsupported_error(&error) =>
+                        if matches!(error.code(), Some("drive_not_configured"))
+                            || backup::is_server_backup_unsupported_error(&error) =>
                     {
                         self.drive_status = None;
                         self.drive_error = None;
@@ -5459,7 +5434,6 @@ impl App {
                         self.unlock_notice = None;
                         self.reset_backup_state();
                         self.cache.set_seal(None, None);
-                        self.cache.set_seal_required(false);
                         let _ = self.cache.clear();
                         let _ = self
                             .cache
@@ -5480,14 +5454,6 @@ impl App {
             /* Session                                                       */
             /* ------------------------------------------------------------- */
             Message::LockNow => {
-                if self
-                    .user
-                    .as_ref()
-                    .is_some_and(|user| user.storage_mode == StorageMode::Plain)
-                {
-                    self.toast("Plain mode has no vault to lock.", ToastTone::Info);
-                    return Task::none();
-                }
                 let Some(api) = self.api.clone() else {
                     return Task::none();
                 };
@@ -6866,6 +6832,37 @@ impl App {
         self.start_screen_fade();
     }
 
+    /// Refuse a session the server reports as legacy plain storage without
+    /// opening plaintext or clearing the local message cache. Only the stale
+    /// session token is dropped; the user gets migration guidance.
+    fn plain_session_refused(&mut self) {
+        self.auth_epoch = self.auth_epoch.wrapping_add(1);
+        self.stop_voice_playback();
+        self.clear_transcript_state();
+        self.remote_typing.clear();
+        self.purge_media_cache();
+        self.cache.set_seal(None, None);
+        self.dek = None;
+        self.user = None;
+        self.vault = None;
+        self.config.token = None;
+        self.config.vault = None;
+        self.config.user = None;
+        self.config.server_check_pending = false;
+        self.config.legacy_plain_storage = true;
+        let _ = self.store.save(&self.config);
+        if let Some(api) = &self.api {
+            api.set_token(None);
+        }
+        self.unlock_notice = None;
+        self.server_check_in_flight = false;
+        self.server_check_retry_at = None;
+        self.reset_backup_state();
+        self.screen = Screen::Login;
+        self.auth_error = Some(ENCRYPTED_STORAGE_REQUIRED.to_owned());
+        self.start_screen_fade();
+    }
+
     fn clear_local_session(&mut self) {
         self.auth_epoch = self.auth_epoch.wrapping_add(1);
         self.remote_typing.clear();
@@ -6886,12 +6883,12 @@ impl App {
         self.config.vault = None;
         self.config.user = None;
         self.config.server_check_pending = false;
+        self.config.legacy_plain_storage = false;
         self.unlock_notice = None;
         self.server_check_in_flight = false;
         self.server_check_retry_at = None;
         let _ = self.store.save(&self.config);
         self.cache.set_seal(None, None);
-        self.cache.set_seal_required(false);
         let _ = self.cache.clear();
         self.reset_backup_state();
         if let Some(api) = &self.api {
@@ -7033,24 +7030,13 @@ impl App {
         ])
     }
 
-    fn plain_storage(&self) -> bool {
-        self.user
-            .as_ref()
-            .is_some_and(|user| user.storage_mode == StorageMode::Plain)
-    }
-
     fn apply_cache_seal(&self) {
         match (&self.dek, &self.user) {
-            (Some(dek), Some(user)) if user.storage_mode == StorageMode::Encrypted => {
+            (Some(dek), Some(user)) => {
                 self.cache.set_seal(Some(dek), Some(&user.id));
-            }
-            (_, Some(user)) if user.storage_mode == StorageMode::Encrypted => {
-                self.cache.set_seal(None, None);
-                self.cache.set_seal_required(true);
             }
             _ => {
                 self.cache.set_seal(None, None);
-                self.cache.set_seal_required(false);
             }
         }
     }
@@ -7073,7 +7059,7 @@ impl App {
 
     /// Restore the last known session when `/auth/session` cannot be reached.
     /// Only a missing session, a 401, or a missing encrypted vault sends the
-    /// person back to sign in; everything else stays usable offline.
+    /// person back to sign in; everything else goes to local unlock.
     fn restore_offline_session(&mut self, error: &CoreError) -> Task<Message> {
         let Some(user) = self.config.user.clone() else {
             self.screen = Screen::Login;
@@ -7081,39 +7067,29 @@ impl App {
             self.start_screen_fade();
             return Task::none();
         };
-        self.user = Some(user.clone());
-        if user.storage_mode == StorageMode::Encrypted {
-            if !self.vault.as_ref().is_some_and(Vault::is_encrypted) {
-                self.config.token = None;
-                self.config.vault = None;
-                self.config.server_check_pending = false;
-                let _ = self.store.save(&self.config);
-                if let Some(api) = &self.api {
-                    api.set_token(None);
-                }
-                self.screen = Screen::Login;
-                self.auth_error = Some("Sign in to fetch your encrypted vault.".to_owned());
-                self.start_screen_fade();
-                return Task::none();
+        self.user = Some(user);
+        if !self.vault.as_ref().is_some_and(Vault::is_encrypted) {
+            self.config.token = None;
+            self.config.vault = None;
+            self.config.server_check_pending = false;
+            let _ = self.store.save(&self.config);
+            if let Some(api) = &self.api {
+                api.set_token(None);
             }
-            self.cache.set_seal(None, None);
-            self.cache.set_seal_required(true);
-            self.screen = Screen::Unlock;
-            self.auth_error = None;
-            self.unlock_notice = Some(
-                "Server unreachable. Unlock on this device; the server will confirm your key once you're back online."
-                    .to_owned(),
-            );
+            self.screen = Screen::Login;
+            self.auth_error = Some("Sign in to fetch your encrypted vault.".to_owned());
             self.start_screen_fade();
             return Task::none();
         }
-        let task = self.enter_workspace();
-        self.sync_state = SyncState::Offline;
-        self.toast(
-            "Server unreachable. Showing this device's cached conversations.",
-            ToastTone::Info,
+        self.cache.set_seal(None, None);
+        self.screen = Screen::Unlock;
+        self.auth_error = None;
+        self.unlock_notice = Some(
+            "Server unreachable. Unlock on this device; the server will confirm your key once you're back online."
+                .to_owned(),
         );
-        task
+        self.start_screen_fade();
+        Task::none()
     }
 
     fn refresh_server_backup(&mut self) -> Task<Message> {
@@ -7131,11 +7107,7 @@ impl App {
     }
 
     fn refresh_drive_status(&mut self) -> Task<Message> {
-        if self.plain_storage()
-            || self.screen != Screen::Workspace
-            || self.drive_status_in_flight
-            || self.drive_busy
-        {
+        if self.screen != Screen::Workspace || self.drive_status_in_flight || self.drive_busy {
             return Task::none();
         }
         let Some(api) = self.api.clone() else {
@@ -8493,31 +8465,22 @@ impl App {
     }
 
     /// True when the workspace has been idle long enough to lock the vault.
-    /// Plain mode has no vault, and `0` disables the idle lock.
+    /// `0` disables the idle lock.
     fn auto_lock_due(&self) -> bool {
         let minutes = self
             .preferences
             .get("system.auto_lock_minutes")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0);
-        let encrypted = self
-            .user
-            .as_ref()
-            .is_some_and(|user| user.storage_mode == StorageMode::Encrypted);
-        self.screen == Screen::Workspace && idle_lock_due(minutes, encrypted, idle_for())
+        self.screen == Screen::Workspace && idle_lock_due(minutes, idle_for())
     }
 
     /// The desktop equivalent of `navigator.onLine`: only auto-flush while
-    /// signed in, unlocked for encrypted vaults, and connected to the server.
+    /// signed in, unlocked, and connected to the server.
     fn outbox_can_auto_send(&self) -> bool {
-        let unlocked = self
-            .user
-            .as_ref()
-            .is_some_and(|user| user.storage_mode == StorageMode::Plain)
-            || self.dek.is_some();
         self.screen == Screen::Workspace
             && self.user.is_some()
-            && unlocked
+            && self.dek.is_some()
             && self
                 .config
                 .token
@@ -8581,12 +8544,7 @@ impl App {
     /// actually changes (unlock, sign-in, session restore — `enter_workspace`).
     /// Sync/bootstrap passes deliberately leave paused rows alone.
     fn resume_paused_outbox(&mut self) {
-        let unlocked = self
-            .user
-            .as_ref()
-            .is_some_and(|user| user.storage_mode == StorageMode::Plain)
-            || self.dek.is_some();
-        if self.screen != Screen::Workspace || self.user.is_none() || !unlocked {
+        if self.screen != Screen::Workspace || self.user.is_none() || self.dek.is_none() {
             return;
         }
         if let Ok(resumed) = sync::resume_outbox_paused(&self.cache) {
@@ -9755,11 +9713,7 @@ impl App {
                 Task::none()
             }
             WsEvent::VaultLocked => {
-                if self
-                    .user
-                    .as_ref()
-                    .is_some_and(|user| user.storage_mode == StorageMode::Encrypted)
-                {
+                if self.user.is_some() {
                     self.enter_locked_state();
                     self.toast(
                         "The vault locked. Unlock to read and send messages.",
@@ -10180,13 +10134,6 @@ pub fn initials(name: &str) -> String {
     }
 }
 
-pub fn storage_label(mode: StorageMode) -> &'static str {
-    match mode {
-        StorageMode::Encrypted => "Encrypted at rest",
-        StorageMode::Plain => "Plain storage",
-    }
-}
-
 fn activity_key(entry: &ChatWithLastMessage) -> &str {
     entry
         .last_message
@@ -10373,10 +10320,10 @@ fn pinned_jump_completion_applies(
 
 /// Idle-lock arithmetic, split from `App` so the boundary is testable.
 ///
-/// `0` disables the idle lock, an unencrypted vault has nothing to lock, and
-/// the deadline is inclusive: exactly N minutes of inactivity locks.
-fn idle_lock_due(minutes: u64, encrypted: bool, idle: Duration) -> bool {
-    encrypted && minutes > 0 && idle >= Duration::from_secs(minutes * 60)
+/// `0` disables the idle lock, and the deadline is inclusive: exactly N
+/// minutes of inactivity locks.
+fn idle_lock_due(minutes: u64, idle: Duration) -> bool {
+    minutes > 0 && idle >= Duration::from_secs(minutes * 60)
 }
 
 #[cfg(test)]
@@ -10419,12 +10366,19 @@ mod tests {
         }
     }
 
+    fn test_cache() -> Cache {
+        let cache = Cache::open_in_memory().expect("cache");
+        let dek = SecretDek::new([9_u8; 32]);
+        cache.set_seal(Some(&dek), Some("alice"));
+        cache
+    }
+
     fn test_app() -> App {
         let store = ConfigStore::new(std::env::temp_dir().join(format!(
             "ppipac-desktop-media-test-{}.json",
             std::process::id()
         )));
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = test_cache();
         let api = ApiClient::new("http://127.0.0.1:9").ok();
         App::from_parts(store, DesktopConfig::default(), cache, api, None)
     }
@@ -10705,7 +10659,7 @@ mod tests {
 
     #[test]
     fn optimistic_queued_send_and_uncertain_server_pending_are_auto_retryable() {
-        let cache = Cache::open_in_memory().expect("cache");
+        let cache = test_cache();
         let mut optimistic =
             sync::optimistic_message_in("c1", "hi", None, false, "local", None, None);
         optimistic.client_id = Some("client-1".to_owned());
@@ -10784,11 +10738,10 @@ mod tests {
     #[test]
     fn idle_lock_fires_at_the_boundary_and_can_be_disabled() {
         use std::time::Duration;
-        assert!(!idle_lock_due(15, true, Duration::from_mins(14)));
-        assert!(idle_lock_due(15, true, Duration::from_mins(15)));
-        assert!(idle_lock_due(15, true, Duration::from_mins(16)));
-        assert!(!idle_lock_due(0, true, Duration::from_hours(48)));
-        assert!(!idle_lock_due(15, false, Duration::from_hours(48)));
+        assert!(!idle_lock_due(15, Duration::from_mins(14)));
+        assert!(idle_lock_due(15, Duration::from_mins(15)));
+        assert!(idle_lock_due(15, Duration::from_mins(16)));
+        assert!(!idle_lock_due(0, Duration::from_hours(48)));
     }
 
     #[test]
@@ -11878,7 +11831,7 @@ mod tests {
         app.user = Some(User {
             id: "me".to_owned(),
             username: "me".to_owned(),
-            storage_mode: StorageMode::Plain,
+            storage_mode: StorageMode::Encrypted,
             created_at: "2026-12-03T12:00:00Z".to_owned(),
         });
         let group = private_chat("group-1", "Studio", "group", "whatsapp");
@@ -12128,5 +12081,131 @@ mod tests {
             app.toast.as_ref().map(|toast| toast.text.as_str()),
             Some("The original message isn't available in this chat.")
         );
+    }
+
+    #[test]
+    fn register_always_requires_vault_pin_and_confirmation() {
+        let mut app = test_app();
+        app.screen = Screen::Register;
+        app.register_username = "alice".to_owned();
+        app.register_password = "password".to_owned();
+
+        app.register_pin = "123".to_owned();
+        app.register_pin_confirm = "123".to_owned();
+        let _ = app.update(Message::SubmitRegister);
+        assert_eq!(
+            app.auth_error.as_deref(),
+            Some("Use a vault PIN of at least six characters.")
+        );
+        assert!(!app.auth_busy);
+
+        app.register_pin = "correct horse".to_owned();
+        app.register_pin_confirm = "different horse".to_owned();
+        let _ = app.update(Message::SubmitRegister);
+        assert_eq!(
+            app.auth_error.as_deref(),
+            Some("The vault PINs do not match.")
+        );
+        assert!(!app.auth_busy);
+    }
+
+    #[test]
+    fn encrypted_login_goes_to_unlock_and_unlock_enters_workspace() {
+        let mut app = test_app();
+        app.screen = Screen::Login;
+        let created = vault::create_vault("alice", "correct horse", vault::KdfCost::testing())
+            .expect("vault");
+        let user = User {
+            id: "u1".to_owned(),
+            username: "alice".to_owned(),
+            storage_mode: StorageMode::Encrypted,
+            created_at: "2026-12-03T12:00:00Z".to_owned(),
+        };
+        let _ = app.update(Message::LoginDone(Ok(LoginResponse {
+            user: user.clone(),
+            token: "pp_secret".to_owned(),
+            vault: created.vault.clone(),
+        })));
+        assert_eq!(app.screen, Screen::Unlock);
+        assert!(
+            app.dek.is_none(),
+            "login must never enter workspace unlocked"
+        );
+        assert_eq!(app.vault.as_ref(), Some(&created.vault));
+        assert_eq!(app.config.token.as_deref(), Some("pp_secret"));
+
+        let epoch = app.auth_epoch;
+        let _ = app.update(Message::UnlockDone {
+            epoch,
+            result: Ok(UnlockOutcome {
+                dek: created.dek,
+                server_check_pending: false,
+            }),
+        });
+        assert_eq!(app.screen, Screen::Workspace);
+        assert!(app.dek.is_some());
+    }
+
+    #[test]
+    fn plain_session_restore_is_refused_with_migration_guidance() {
+        let mut app = test_app();
+        app.screen = Screen::Loading;
+        app.config.token = Some("pp_legacy".to_owned());
+        app.user = Some(User {
+            id: "u1".to_owned(),
+            username: "alice".to_owned(),
+            storage_mode: StorageMode::Encrypted,
+            created_at: "2026-12-03T12:00:00Z".to_owned(),
+        });
+        let _ = app.update(Message::SessionRestored(Err(
+            CoreError::EncryptedStorageRequired,
+        )));
+        assert_eq!(app.screen, Screen::Login);
+        assert_eq!(app.auth_error.as_deref(), Some(ENCRYPTED_STORAGE_REQUIRED));
+        assert!(app.user.is_none());
+        assert!(app.vault.is_none());
+        assert_eq!(app.config.token, None);
+        assert!(app.config.legacy_plain_storage);
+    }
+
+    #[test]
+    fn legacy_plain_config_shows_guidance_without_deleting_file() {
+        let path = std::env::temp_dir().join(format!(
+            "ppipac-desktop-legacy-plain-{}.json",
+            std::process::id()
+        ));
+        let raw = r#"{"server_url":"https://pp.example","token":"pp_secret","username":"alice","user":{"id":"u1","username":"alice","storage_mode":"plain","created_at":"2026-12-02T18:00:00Z"},"vault":{"mode":"plain","version":1}}"#;
+        std::fs::write(&path, raw).expect("write");
+        let store = ConfigStore::new(&path);
+        let config = store.load().expect("load");
+        let cache = test_cache();
+        let api = ApiClient::new("http://127.0.0.1:9").ok();
+        let app = App::from_parts(store, config, cache, api, None);
+        assert_eq!(app.screen, Screen::Login);
+        assert_eq!(app.auth_error.as_deref(), Some(ENCRYPTED_STORAGE_REQUIRED));
+        assert_eq!(app.config.token, None);
+        assert_eq!(std::fs::read_to_string(&path).expect("raw"), raw);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn ui_has_no_plain_storage_options_or_labels() {
+        let view = include_str!("view.rs");
+        let model = include_str!("mod.rs");
+        let needles = [
+            ["storage", "_choice"].concat(),
+            ["Register", "Mode"].concat(),
+            ["Plain", " mode"].concat(),
+            ["Plain", " storage"].concat(),
+            ["Storage", " mode"].concat(),
+            ["StorageMode::", "Plain"].concat(),
+            ["Vault::", "plain"].concat(),
+            ["storage", "_label"].concat(),
+        ];
+        for needle in needles {
+            assert!(!view.contains(&needle), "view.rs still contains {needle}");
+            assert!(!model.contains(&needle), "mod.rs still contains {needle}");
+        }
+        assert!(view.contains("Encrypted at rest"));
     }
 }
