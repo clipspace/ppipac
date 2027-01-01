@@ -924,9 +924,10 @@ An OpenCode automation keeps the bridge/source adapters fresh:
    `{"id":"1","display":"Android (ppipac)"}`. The bridge keeps stable codes on
    idempotent starts even with `replace:true`, exposes
    `GET /sessions/:user/pairing` and `POST /sessions/:user/pairing/{refresh,
-   replay|subscribe,abandon}`, persists only active valid state (never logs the
+   replay,abandon}`, persists only active valid state (never logs the
    code), reconciles restart as `unavailable`/retryable, and clears on
-   timeout/401/stop. Per-user isolation is preserved. Fallback identity:
+   timeout/401/stop. (The server's `subscribe` replay is a manager API, not a
+   bridge HTTP alias.) Per-user isolation is preserved. Fallback identity:
    `WA_BROWSER=web`.
 4. **Web:** build from `beta`; deploy `.next` and restart. The new server also
    exposes `GET /api/v1/whatsapp/pairing`,

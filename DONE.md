@@ -105,8 +105,8 @@ that stood when they were closed.
     re-encrypts 206 messages text/raw_metadata/poll/mentions/media
     transcription/rules/SMS, 26 media PPIPAC1, credentials, scheduled/
     reminders; idempotent/crash-safe; auto-unlocks clippal in memory. Clip-pal
-    scripts use authenticated `/internal/agent/clip-pal/{messages,context,
-    media}` + `/internal/agent/users`/`gen-z` with loopback `AGENT_TOKEN`
+    scripts use authenticated `/internal/agent/clip-pal/{messages,context,media}`
+    + `/internal/agent/users`/`gen-z` with loopback `AGENT_TOKEN`
     (`scripts/lib/clip-pal-server.mjs`; `--db/--server-db` removed; server must
     run). Tests **917 passed/0 failed/1 ignored**, node scripts 10/10, contracts
     typecheck/OpenAPI. **Key loss = clippal history loss.**

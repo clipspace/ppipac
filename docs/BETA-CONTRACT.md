@@ -323,8 +323,8 @@ migrated. New sources always have an account.
   `1f76f666`, `1defb6ce`): challenge/pairing restart (`POST
   /api/v1/whatsapp/session` or bridge start/pair) with explicit `replace:true`
   wipes old registered credentials only on that explicit action and issues a
-  fresh code/QR; direct pair without `replace` when creds exist returns `400
-  already linked`; automatic reconnect never wipes creds. Connection states:
+  fresh code/QR; direct pair without `replace` when creds exist returns `409
+  already_linked`; automatic reconnect never wipes creds. Connection states:
   `reconnecting` for transient auto-reconnect/start of registered accounts,
   `pairing` only unregistered, `disconnected` only explicit stop/logout, and
   terminal 401/`device_removed`/`logged_out` → `error` with code + wipe.
@@ -411,8 +411,9 @@ replace a ballot instead of refusing it — see below).
   code and never logs it; expiry `expired`/`pairing_expired`; timeout/401 wipe;
   restart reconciles `unavailable`/retryable; per-user isolation/cooldown.
   Bridge `GET /sessions/:user/pairing` + `POST /sessions/:user/pairing/
-  {refresh,replay,abandon}` (subscribe alias replays), `getPairingState`/
-  `subscribePairing`/`replayPairing`/
+  {refresh,replay,abandon}` (subscribe replay is an in-process manager API,
+  not a bridge HTTP route), `getPairingState`/`subscribePairing`/
+  `replayPairing`/
   `refreshPairing`/`abandonPairing`; `browser.ts` plain tuple
   `["ppipac","Android","13"]` + Baileys 7.2.3 patch
   (`patches/baileys+7.2.3.patch`, postinstall/prebuild, copied before `npm

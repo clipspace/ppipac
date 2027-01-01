@@ -225,7 +225,7 @@ Drive or deleted; the server exposes legacy routes for the forced client gate:
 | Method | Path | Auth | Body / response |
 | --- | --- | --- | --- |
 | GET | `/api/v1/backup/server/status` | yes | Pending legacy server backup state (legacy `.bak` files; also `404`/`405` on servers without the route; clients fall back gracefully) |
-| POST | `/api/v1/backup/server/move` | yes | Move a fresh verified archive to Drive, then delete legacy files. `409 vault_locked`, `drive_not_configured`, `drive_not_connected`, `plain_mode_unsupported`, `no_pending_backup`; `502 upload_failed`, `verify_failed`; single-flight; fresh archive verified (Drive metadata SHA/size + `drive_backups` row) before delete |
+| POST | `/api/v1/backup/server/move` | yes | Move a fresh verified archive to Drive, then delete legacy files. `409 vault_locked`, `drive_not_configured`, `drive_not_connected`, `no_pending_backup`; `502 upload_failed`, `verify_failed`; single-flight; fresh archive verified (Drive metadata SHA/size + `drive_backups` row) before delete |
 | POST | `/api/v1/backup/server/delete` | yes | `{"confirm":true}` deletes legacy server backups; `400 confirm_required` without confirm |
 
 While a legacy backup is pending, `GET /api/v1/export` returns `409
@@ -257,10 +257,9 @@ when the upload finishes.
 | GET | `/api/v1/backup/drive/media/errors` | yes | Up to 100 files that failed for good: `media_id`, `size`, `code`, `at` |
 | POST | `/api/v1/backup/drive/prompt/dismiss` | yes | Remember "Not now" on the invitation card for this account |
 
-Errors: plain-mode vaults return `403 plain_mode_unsupported`; servers without
-Google OAuth config return `503 drive_not_configured`; missing token returns
-`409 drive_not_connected`; locked vault `423`; Drive failures map to
-`drive_unavailable` / stored last error.
+Errors: servers without Google OAuth config return `503 drive_not_configured`;
+missing token returns `409 drive_not_connected`; locked vault `423`; Drive
+failures map to `drive_unavailable` / stored last error.
 
 **Archive format (`.ppbak`, magic `PPIPACBK`):** `gzip` container encrypted in
 streaming chunks with `XChaCha20-Poly1305` under the user's vault DEK; the
@@ -407,7 +406,7 @@ nothing was changed:
 
 | Status and code | Meaning |
 | --- | --- |
-| `403 plain_mode_unsupported`, `503 drive_not_configured`, `409 drive_not_connected`, `409 drive_disconnecting` | as for the backup |
+| `503 drive_not_configured`, `409 drive_not_connected`, `409 drive_disconnecting` | as for the backup |
 | `423 locked` | unlock the account first |
 | `400 bad_request` | malformed body or DEK |
 | `400 vault_mismatch` | `vault` does not belong to `dek_b64`, or its `kek_source` differs from `current_vault` |
@@ -811,7 +810,7 @@ All rule routes return `423` while the vault is locked.
 | POST | `/api/v1/whatsapp/session` | yes | Start/resume pairing; optional `{ "phone_number": "420777123456" }` asks for a code instead of a QR; idempotent for same-number active code |
 | GET | `/api/v1/whatsapp/status` | yes | Connection state |
 | POST | `/api/v1/whatsapp/pairing/refresh` | yes | Explicitly request a fresh code/QR (`phone_number?`, `replace?`); `409 already_linked` without explicit `replace:true`, `429 rate_limited` during cooldown |
-| POST | `/api/v1/whatsapp/pairing/subscribe` | yes | Re-emit `whatsapp.pairing_state` + valid `whatsapp.pairing_code` to the owner's WS subscribers and return current state |
+| POST | `/api/v1/whatsapp/pairing/subscribe` | yes | Re-emit `whatsapp.pairing_state` + valid `whatsapp.pairing_code` to the authenticated user's WS subscribers and return current state |
 | POST | `/api/v1/whatsapp/pairing/abandon` | yes | Abandon unfinished pairing and clear code (alias of `/whatsapp/stop`; connected/reconnecting untouched) |
 | POST | `/api/v1/whatsapp/stop` | yes | Abandon an unfinished pairing attempt (never stops a connected account) |
 | POST | `/api/v1/whatsapp/logout` | yes | Unlink and delete credentials |
@@ -1257,8 +1256,8 @@ authenticated user's storage for every role; there is no owner-only backdoor.
 The server keeps a per-user in-memory FTS5 trigram index, built after unlock and
 dropped on lock, logout, or shutdown. It is never written to disk and never
 contains ciphertext. Queries of three or more characters use the index; shorter
-queries, plain-mode vaults, and index failures fall back to the bounded decrypt
-scan (newest 5,000 rows). A response carries `mode` (`index` or `scan`) and
+queries and index failures fall back to the bounded decrypt scan (newest 5,000
+rows). A response carries `mode` (`index` or `scan`) and
 `indexed_messages` so clients can be honest about coverage.
 
 `messages` is the backwards-compatible result list, ranked by exactness, then
@@ -1309,9 +1308,11 @@ or the DM has no peer). The server validates the target is a direct chat of
 the same WhatsApp account, the source is an incoming group message in another
 group, the sender is not you, and the DM peer matches the source sender through
 LID/PN aliases; errors are `private_reply_not_direct`,
-`private_reply_not_group`, `private_reply_self`, `private_reply_peer_mismatch`
-(403), and `invalid_private_reply` (400). Sources/accounts without
-`capabilities.private_reply` (or cross-source/mismatched setups) return `409
+`private_reply_not_group`, `private_reply_self` (400) and
+`private_reply_peer_mismatch` (403), and `invalid_private_reply` (400, also for
+combined `reply_to`, missing/deleted/hidden/left source, missing network id, or
+target/source belonging to different accounts). Sources/accounts without
+`capabilities.private_reply` or cross-network capability return `409
 private_reply_unsupported` with `details: {"source":"…","fallback":
 "text_prefix"}` so clients can fall back once to a clean localized plain-text
 quote prefix without a raw `> Sender:` block. On success the stored message has
@@ -1992,6 +1993,10 @@ Every request: `x-bridge-token: $BRIDGE_TOKEN`. JSON bodies. The server uses a
 | POST | `/sessions/:userId/start` | `StartSessionRequest` | `BridgeStatus` |
 | POST | `/sessions/:userId/stop` | `{}` | any 2xx |
 | GET | `/sessions/:userId/status` | — | `BridgeStatus` |
+| GET | `/sessions/:userId/pairing` | — | Pairing snapshot (`phase`, `code?`, `phone_number?`, `issued_at?`, `expires_at?`, `last_error?`, `error_code?`, `can_refresh?`, `updated_at`) |
+| POST | `/sessions/:userId/pairing/refresh` | `{phone_number?, replace?}` | Pairing snapshot (fresh code/QR) |
+| POST | `/sessions/:userId/pairing/replay` | `{}` | Pairing snapshot/event replay (`replayPairing`) |
+| POST | `/sessions/:userId/pairing/abandon` | `{}` | Pairing snapshot (clears unfinished pairing) |
 | POST | `/sessions/:userId/send` | `SendRequest` | `SendResult` |
 | POST | `/sessions/:userId/messages/edit` | `EditRequest` | any 2xx |
 | POST | `/sessions/:userId/messages/delete` | `DeleteRequest` | any 2xx |
