@@ -13,7 +13,6 @@ import type {
   AuthResponse,
   RegisterRequest,
   SetupRequest,
-  StorageMode,
   User,
   UserUpdatedEvent,
   Vault,
@@ -43,6 +42,16 @@ import {
   type UnlockKeyDecision,
 } from "@/lib/crypto";
 import { normalizePublicUrl, parseMaxUsers } from "@/lib/instance";
+import {
+  encryptedAccountFields,
+  ENCRYPTED_STORAGE_MODE,
+  isEncryptedStorageMode,
+  isEncryptedVault,
+  isPlainStorageCode,
+  isPlainStorageError,
+  isPlainStorageMode,
+  isPlainVault,
+} from "@/lib/storage-mode";
 import {
   clearStoredSession,
   markServerCheckPending,
@@ -88,7 +97,6 @@ interface AuthState {
 interface RegisterInput {
   username: string;
   password: string;
-  mode: StorageMode;
   pin?: string;
 }
 
@@ -97,7 +105,6 @@ interface SetupInput {
   maxUsers: number;
   username: string;
   password: string;
-  mode: StorageMode;
   pin?: string;
 }
 
@@ -115,7 +122,8 @@ export interface RestoreStart {
 }
 
 interface AuthContextValue extends AuthState {
-  storageMode: StorageMode | null;
+  /** A stored/legacy plain account was refused; show migration guidance. */
+  storageMigrationRequired: boolean;
   /** `password` when the vault is wrapped with the account password. */
   kekSource: "pin" | "password" | null;
   register: (input: RegisterInput) => Promise<LoginResult>;
@@ -151,7 +159,7 @@ interface AuthContextValue extends AuthState {
   updateDisplayName: (displayName: string | null) => Promise<User>;
   /**
    * The live DEK for the encrypted offline chat cache. Null while locked or
-   * when the account is plain; callers must never persist the key itself.
+   * missing; callers must never persist the key itself.
    */
   getDek: () => Uint8Array | null;
 }
@@ -189,13 +197,13 @@ function shouldKeepUnlockKey(error: unknown): boolean {
 function storedFallbackUser(stored: StoredSession): User | null {
   if (stored.user) return stored.user;
   if (!stored.username) return null;
-  if (stored.vault?.mode !== "encrypted" && stored.vault?.mode !== "plain") {
+  if (!isEncryptedVault(stored.vault)) {
     return null;
   }
   return {
     id: stored.username,
     username: stored.username,
-    storage_mode: stored.vault.mode,
+    storage_mode: ENCRYPTED_STORAGE_MODE,
     created_at: new Date(0).toISOString(),
   };
 }
@@ -227,19 +235,14 @@ export function Providers({ children }: { children: React.ReactNode }) {
 
 async function prepareVault(
   username: string,
-  mode: StorageMode,
   password: string,
   pin?: string,
-): Promise<{ vault: Vault; created: CreatedVault | null }> {
-  if (mode !== "encrypted") {
-    return { vault: { version: 1, mode: "plain" }, created: null };
-  }
+): Promise<CreatedVault> {
   // The account password is the default vault secret; a separate PIN stays
   // available for callers that still pass one.
-  const created = pin
-    ? await createVault(username, pin, undefined, "pin")
-    : await createVault(username, password, undefined, "password");
-  return { vault: created.vault, created };
+  return pin
+    ? createVault(username, pin, undefined, "pin")
+    : createVault(username, password, undefined, "password");
 }
 
 function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -264,6 +267,8 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
   const ignoredLockRef = useRef(false);
   const [restorePending, setRestorePending] = useState(false);
   const [dataEpoch, setDataEpoch] = useState(0);
+  const [storageMigrationRequired, setStorageMigrationRequired] =
+    useState(false);
   const [serverCheckPending, setServerCheckPendingState] = useState(false);
   const serverCheckPendingRef = useRef(false);
   const serverCheckInFlightRef = useRef(false);
@@ -324,6 +329,38 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     rememberRestore(null);
   }, [rememberRestore]);
 
+  /**
+   * Refuse a stored session or server payload that still uses the removed
+   * plain-storage mode. Only the in-memory session is dropped; the stored
+   * metadata and local cache/outbox are left untouched so nothing is wiped
+   * unexpectedly, while the app stays on the sign-in screen with guidance.
+   */
+  const refuseLegacyPlainSession = useCallback(() => {
+    zeroize(dekRef.current);
+    dekRef.current = null;
+    tokenRef.current = null;
+    setApiToken(null);
+    releaseOutbox();
+    ignoredLockRef.current = false;
+    if (
+      typeof window !== "undefined" &&
+      serverCheckReassertRef.current !== null
+    ) {
+      window.clearTimeout(serverCheckReassertRef.current);
+      serverCheckReassertRef.current = null;
+    }
+    serverCheckPendingRef.current = false;
+    setServerCheckPendingState(false);
+    rememberRestore(null);
+    setStorageMigrationRequired(true);
+    commit(SIGNED_OUT);
+    pushToast({
+      message: t("auth.encryptedRequired"),
+      tone: "error",
+      duration: 10000,
+    });
+  }, [commit, pushToast, rememberRestore, t]);
+
   const invalidateSession = useCallback(() => {
     const now = Date.now();
     const shouldNotify = now - lastUnauthorizedRef.current > 2000;
@@ -340,7 +377,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const serverLocked = useCallback(() => {
     const current = stateRef.current;
-    if (!current.user || current.user.storage_mode === "plain") return;
+    if (!current.user) return;
     if (current.locked) return;
     if (pendingRestoreRef.current) {
       // While the server swaps the data it answers "locked" for a moment. If
@@ -366,7 +403,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const serverUnlocked = useCallback(() => {
     const current = stateRef.current;
-    if (!current.user || current.user.storage_mode === "plain") return;
+    if (!current.user) return;
     if (!current.locked) return;
     // The DEK lives only in memory; another tab unlocking the server session
     // does not give this tab the key its sealed cache needs, so stay locked
@@ -440,10 +477,11 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!current.token) return;
     try {
       const session = await api.session();
-      const encrypted = session.user.storage_mode === "encrypted";
-      const locked = encrypted
-        ? session.locked || !dekRef.current
-        : false;
+      if (!isEncryptedStorageMode(session.user.storage_mode)) {
+        refuseLegacyPlainSession();
+        return;
+      }
+      const locked = session.locked || !dekRef.current;
       if (locked) {
         zeroize(dekRef.current);
         dekRef.current = null;
@@ -461,9 +499,13 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
         invalidateSession();
         return;
       }
+      if (isPlainStorageError(error)) {
+        refuseLegacyPlainSession();
+        return;
+      }
       throw error;
     }
-  }, [commit, invalidateSession, persist]);
+  }, [commit, invalidateSession, persist, refuseLegacyPlainSession]);
 
   const settleWithRestore = useCallback(
     (restore: RestoreStatus | null): boolean => {
@@ -674,13 +716,11 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
   const restoreOffline = useCallback(
     (stored: StoredSession) => {
       const fallbackUser = storedFallbackUser(stored);
-      if (!fallbackUser) {
-        clearLocal();
-        commit(SIGNED_OUT);
-        return;
-      }
-      const encrypted = fallbackUser.storage_mode === "encrypted";
-      if (encrypted && stored.vault?.mode !== "encrypted") {
+      if (
+        !fallbackUser ||
+        !isEncryptedStorageMode(fallbackUser.storage_mode) ||
+        !isEncryptedVault(stored.vault)
+      ) {
         clearLocal();
         commit(SIGNED_OUT);
         pushToast({
@@ -689,17 +729,16 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
         });
         return;
       }
-      // An encrypted tab has no DEK after a reload (the key lives only in
-      // memory), so continue on the local unlock screen instead of opening a
-      // workspace that cannot read its sealed cache or confirm its key.
-      const locked = encrypted ? true : false;
-      const pending = encrypted && stored.serverCheckPending === true;
+      // A tab has no DEK after a reload (the key lives only in memory), so
+      // continue on the local unlock screen instead of opening a workspace
+      // that cannot read its sealed cache or confirm its key.
+      const pending = stored.serverCheckPending === true;
       const next: AuthState = {
-        status: locked ? "locked" : "unlocked",
+        status: "locked",
         user: fallbackUser,
         token: stored.token,
-        vault: stored.vault ?? null,
-        locked,
+        vault: stored.vault,
+        locked: true,
       };
       setServerCheckPending(pending);
       commit(next);
@@ -729,6 +768,13 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
       commit(SIGNED_OUT);
       return;
     }
+    if (stored.legacyPlainStorage) {
+      // Refuse the old plain session without wiping stored data.
+      refuseLegacyPlainSession();
+      return () => {
+        cancelled = true;
+      };
+    }
 
     tokenRef.current = stored.token;
     setApiToken(stored.token);
@@ -744,10 +790,11 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
       .session()
       .then(async (session) => {
         if (cancelled) return;
-        if (
-          session.user.storage_mode === "encrypted" &&
-          stored.vault?.mode !== "encrypted"
-        ) {
+        if (!isEncryptedStorageMode(session.user.storage_mode)) {
+          refuseLegacyPlainSession();
+          return;
+        }
+        if (!isEncryptedVault(stored.vault)) {
           clearLocal();
           commit(SIGNED_OUT);
           pushToast({
@@ -757,8 +804,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
           return;
         }
         const pending = readPendingRestore(session.user.id);
-        let locked =
-          session.user.storage_mode === "encrypted" ? session.locked : false;
+        let locked = session.locked;
         if (pending && locked) {
           // A reload in the seconds when the server swaps the data is no lock.
           const restore = await api.driveRestoreStatus().catch(() => null);
@@ -771,7 +817,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
         // The DEK is memory-only. Even when the server session is still
         // unlocked after a reload, this tab has no key to open the sealed
         // cache, so require local unlock instead of entering a keyless workspace.
-        if (session.user.storage_mode === "encrypted" && !dekRef.current) {
+        if (!dekRef.current) {
           locked = true;
         }
         const next: AuthState = {
@@ -781,11 +827,9 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
           vault: stored.vault,
           locked,
         };
-        const keepPending =
-          locked &&
-          session.user.storage_mode === "encrypted" &&
-          stored.serverCheckPending === true;
+        const keepPending = locked && stored.serverCheckPending === true;
         setServerCheckPending(keepPending);
+        setStorageMigrationRequired(false);
         commit(next);
         persist(next);
         if (pending) rememberRestore(pending);
@@ -794,6 +838,10 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
         if (cancelled) return;
         if (isApiError(error) && error.status === 401) {
           invalidateSession();
+          return;
+        }
+        if (isPlainStorageError(error)) {
+          refuseLegacyPlainSession();
           return;
         }
         // The server is unreachable. Keep the last known session so the
@@ -811,6 +859,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     invalidateSession,
     persist,
     pushToast,
+    refuseLegacyPlainSession,
     rememberRestore,
     restoreOffline,
     setServerCheckPending,
@@ -854,23 +903,29 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     async (
       result: AuthResponse,
       vault: Vault,
-      mode: StorageMode,
-      created: CreatedVault | null,
+      created: CreatedVault,
     ): Promise<LoginResult> => {
+      if (
+        !isEncryptedStorageMode(result.user.storage_mode) ||
+        !isEncryptedVault(vault)
+      ) {
+        zeroize(created.dek);
+        clearLocal();
+        commit(SIGNED_OUT);
+        setStorageMigrationRequired(true);
+        throw new Error(t("auth.encryptedRequired"));
+      }
       const base: AuthState = {
-        status: mode === "encrypted" ? "locked" : "unlocked",
+        status: "locked",
         user: result.user,
         token: result.token,
         vault,
-        locked: mode === "encrypted",
+        locked: true,
       };
       commit(base);
       persist(base);
       setServerCheckPending(false);
-
-      if (mode !== "encrypted" || !created) {
-        return { locked: false };
-      }
+      setStorageMigrationRequired(false);
 
       try {
         const decision = await unlockOnServer(created.dek);
@@ -895,43 +950,41 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
         return { locked: true };
       }
     },
-    [commit, persist, pushToast, setServerCheckPending, t, unlockOnServer],
+    [
+      clearLocal,
+      commit,
+      persist,
+      pushToast,
+      setServerCheckPending,
+      t,
+      unlockOnServer,
+    ],
   );
 
   const register = useCallback(
     async (input: RegisterInput): Promise<LoginResult> => {
       const username = input.username.trim();
-      const { vault, created } = await prepareVault(
+      const created = await prepareVault(
         username,
-        input.mode,
         input.password,
         input.pin,
       );
 
-      const request: RegisterRequest =
-        input.mode === "encrypted" && created
-          ? {
-              username,
-              password: input.password,
-              storage_mode: "encrypted",
-              vault: created.vault,
-            }
-          : {
-              username,
-              password: input.password,
-              storage_mode: "plain",
-              vault: { version: 1, mode: "plain" },
-            };
+      const request: RegisterRequest = {
+        username,
+        password: input.password,
+        ...encryptedAccountFields(created.vault),
+      };
 
       let result: AuthResponse;
       try {
         result = await api.register(request);
       } catch (error) {
-        zeroize(created?.dek);
+        zeroize(created.dek);
         throw error;
       }
 
-      return establishSession(result, vault, input.mode, created);
+      return establishSession(result, created.vault, created);
     },
     [establishSession],
   );
@@ -944,41 +997,29 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!limit.ok) throw new Error(limit.message);
 
       const username = input.username.trim();
-      const { vault, created } = await prepareVault(
+      const created = await prepareVault(
         username,
-        input.mode,
         input.password,
         input.pin,
       );
 
-      const request: SetupRequest =
-        input.mode === "encrypted" && created
-          ? {
-              public_url: domain.url,
-              max_users: limit.value,
-              username,
-              password: input.password,
-              storage_mode: "encrypted",
-              vault: created.vault,
-            }
-          : {
-              public_url: domain.url,
-              max_users: limit.value,
-              username,
-              password: input.password,
-              storage_mode: "plain",
-              vault: { version: 1, mode: "plain" },
-            };
+      const request: SetupRequest = {
+        public_url: domain.url,
+        max_users: limit.value,
+        username,
+        password: input.password,
+        ...encryptedAccountFields(created.vault),
+      };
 
       let result: AuthResponse;
       try {
         result = await api.setup(request);
       } catch (error) {
-        zeroize(created?.dek);
+        zeroize(created.dek);
         throw error;
       }
 
-      return establishSession(result, vault, input.mode, created);
+      return establishSession(result, created.vault, created);
     },
     [establishSession],
   );
@@ -986,8 +1027,30 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
   const login = useCallback(
     async (username: string, password: string): Promise<LoginResult> => {
       const result = await api.login({ username: username.trim(), password });
-      const encryptedAccount = result.user.storage_mode === "encrypted";
-      if (encryptedAccount && result.vault?.mode !== "encrypted") {
+      const vault = result.vault;
+      if (
+        isPlainStorageMode(result.user.storage_mode) ||
+        isPlainVault(vault)
+      ) {
+        // Legacy plain accounts are refused with migration guidance.
+        clearLocal();
+        commit(SIGNED_OUT);
+        setStorageMigrationRequired(true);
+        if (result.token) {
+          void api
+            .logout({
+              token: result.token,
+              timeoutMs: AUTH_NETWORK_TIMEOUT_MS,
+              quiet: true,
+            })
+            .catch(() => undefined);
+        }
+        throw new Error(t("auth.encryptedRequired"));
+      }
+      if (
+        !isEncryptedStorageMode(result.user.storage_mode) ||
+        !isEncryptedVault(vault)
+      ) {
         // Fail closed: an encrypted account without its encrypted vault must
         // never enter an unlocked workspace. Aligns with boot/offline restore.
         clearLocal();
@@ -1003,31 +1066,24 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
         }
         throw new Error(t("auth.noVaultInTab"));
       }
-      const encrypted = encryptedAccount;
+      setStorageMigrationRequired(false);
       const next: AuthState = {
-        status: encrypted ? "locked" : "unlocked",
+        status: "locked",
         user: result.user,
         token: result.token,
-        vault: result.vault ?? null,
-        locked: encrypted,
+        vault,
+        locked: true,
       };
       commit(next);
       persist(next);
       setServerCheckPending(false);
-      if (!encrypted || !result.vault || result.vault.mode !== "encrypted") {
-        return { locked: false };
-      }
 
-      if (vaultKekSource(result.vault) === "password") {
+      if (vaultKekSource(vault) === "password") {
         // Password-wrapped vaults unlock from the password that was just
         // typed; the unlock page is only needed after a tab reload.
         let dek: Uint8Array;
         try {
-          dek = await unlockVault(
-            result.vault,
-            password,
-            result.user.username,
-          );
+          dek = await unlockVault(vault, password, result.user.username);
         } catch {
           return { locked: true };
         }
@@ -1066,20 +1122,20 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
       await settlePendingRestore();
       const current = stateRef.current;
       if (!current.user) throw new Error(t("auth.signInAgainVault"));
-      if (current.user.storage_mode === "plain") {
-        const next: AuthState = { ...current, status: "unlocked", locked: false };
-        commit(next);
-        persist(next);
-        setServerCheckPending(false);
-        return;
+      if (
+        isPlainStorageMode(current.user.storage_mode) ||
+        isPlainVault(current.vault)
+      ) {
+        throw new Error(t("auth.encryptedRequired"));
       }
-      if (!current.vault || current.vault.mode !== "encrypted") {
+      const vault = current.vault;
+      if (!isEncryptedVault(vault)) {
         throw new Error(t("auth.noVaultInTab"));
       }
 
       let dek: Uint8Array;
       try {
-        dek = await unlockVault(current.vault, pin, current.user.username);
+        dek = await unlockVault(vault, pin, current.user.username);
       } catch (error) {
         if (error instanceof VaultUnlockError) {
           throw new Error(
@@ -1215,6 +1271,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     // must not keep the vault key or session alive.
     clearLocal();
     commit(SIGNED_OUT);
+    setStorageMigrationRequired(false);
     resetPreferencesCache();
     if (token) {
       // Best-effort and non-blocking: local secrets/session are already gone.
@@ -1235,7 +1292,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [clearLocal, commit]);
 
   const kekSource = useMemo<"pin" | "password" | null>(() => {
-    if (!state.vault || state.vault.mode !== "encrypted") return null;
+    if (!isEncryptedVault(state.vault)) return null;
     return vaultKekSource(state.vault);
   }, [state.vault]);
 
@@ -1244,7 +1301,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<AuthContextValue>(
     () => ({
       ...state,
-      storageMode: state.user?.storage_mode ?? null,
+      storageMigrationRequired,
       kekSource,
       register,
       setup,
@@ -1267,6 +1324,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     }),
     [
       state,
+      storageMigrationRequired,
       kekSource,
       getDek,
       register,
@@ -1299,6 +1357,9 @@ export function authErrorMessage(
 ): string {
   const tr = localize ?? ((key: TranslationKey) => translate("en", key));
   if (error instanceof ApiError) {
+    if (isPlainStorageCode(error.code)) {
+      return tr("auth.encryptedRequired");
+    }
     if (error.status === 401) {
       return tr("auth.badCredentials");
     }
@@ -1321,6 +1382,7 @@ export function authErrorMessage(
       "auth.serverRejectedKey",
       "auth.sessionEnded",
       "auth.noVaultInTab",
+      "auth.encryptedRequired",
     ];
     const known = safeKeys.find((key) => tr(key) === error.message);
     return known ? error.message : tr("auth.genericError");

@@ -364,30 +364,27 @@ describe("offline chat cache", () => {
     expect(loadChatCache("user-2", key)).toBeNull();
   });
 
-  it("stores plain accounts without a key and purges per user or globally", () => {
+  it("requires a key for every account and purges per user or globally", () => {
     const snapshot = {
       ...emptyChatCache(1000),
       chats: [chat()],
       messagesByChat: { [chat().id]: [message()] },
     };
-    expect(saveChatCache("plain-user", snapshot, null, 1500, "plain")).toBe(true);
-    const loaded = loadChatCache("plain-user", null, "plain");
-    expect(loaded?.messagesByChat[chat().id]?.[0]?.text).toBe("Hello");
+    expect(saveChatCache("locked-user", snapshot, null, 1500)).toBe(false);
+    expect(backing.has("ppipac.chatCache.v1.locked-user")).toBe(false);
 
-    saveChatCache("user-2", snapshot, key, 1500, "encrypted");
-    purgeChatCache("plain-user");
-    expect(loadChatCache("plain-user", null, "plain")).toBeNull();
-    expect(loadChatCache("user-2", key, "encrypted")).not.toBeNull();
-    purgeChatCache();
-    expect(loadChatCache("user-2", key, "encrypted")).toBeNull();
+    saveChatCache("user-2", snapshot, key, 1500);
+    expect(loadChatCache("user-2", key)?.messagesByChat[chat().id]?.[0]?.text).toBe("Hello");
+    purgeChatCache("user-2");
+    expect(loadChatCache("user-2", key)).toBeNull();
   });
 
-  it("rejects a forged plaintext downgrade for encrypted accounts and mode mismatches", () => {
+  it("rejects and removes a forged plaintext downgrade for encrypted accounts", () => {
     const snapshot = {
       ...emptyChatCache(1000),
       chats: [chat({ title: "Forged" })],
     };
-    saveChatCache("encrypted-user", snapshot, key, 2000, "encrypted");
+    saveChatCache("encrypted-user", snapshot, key, 2000);
     backing.set(
       "ppipac.chatCache.v1.encrypted-user",
       JSON.stringify({
@@ -397,17 +394,14 @@ describe("offline chat cache", () => {
         data: JSON.stringify(snapshot),
       }),
     );
-    expect(loadChatCache("encrypted-user", key, "encrypted")).toBeNull();
-    expect(loadChatCache("encrypted-user", null, "encrypted")).toBeNull();
-    // A read without an explicit account mode rejects plaintext.
+    expect(loadChatCache("encrypted-user", key)).toBeNull();
+    expect(backing.has("ppipac.chatCache.v1.encrypted-user")).toBe(false);
+    expect(loadChatCache("encrypted-user", key)).toBeNull();
     expect(loadChatCache("encrypted-user", null)).toBeNull();
-    saveChatCache("plain-mode-user", snapshot, null, 2000, "plain");
-    expect(loadChatCache("plain-mode-user", null, "encrypted")).toBeNull();
-    expect(loadChatCache("plain-mode-user", key, "encrypted")).toBeNull();
-    expect(saveChatCache("encrypted-user", snapshot, null, 2000, "encrypted")).toBe(
-      false,
-    );
-    expect(saveChatCache("plain-user", snapshot, key, 2000, "plain")).toBe(false);
+    // A read without a key rejects a sealed cache.
+    saveChatCache("encrypted-user", snapshot, key, 2000);
+    expect(loadChatCache("encrypted-user", null)).toBeNull();
+    expect(loadChatCache("encrypted-user")).toBeNull();
   });
 
   it("keeps only same-origin relative return paths", () => {

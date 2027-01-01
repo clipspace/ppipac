@@ -80,7 +80,7 @@ export interface SettingsCatalogGroup {
  * index, deep links and both layouts share one source of truth.
  */
 export function useSettingsCatalog(onLogout: () => void) {
-  const { user, storageMode, locked, lock } = useAuth();
+  const { user, locked, lock } = useAuth();
   const { t, locale, locales } = useI18n();
   const router = useRouter();
   const { accounts } = useConnections();
@@ -105,7 +105,6 @@ export function useSettingsCatalog(onLogout: () => void) {
     locales.find((entry) => entry.code === locale)?.label ?? null;
 
   const state: SettingsIndexState = {
-    storageMode,
     locked,
     accountCount: accounts.length,
     appearanceName,
@@ -129,9 +128,7 @@ export function useSettingsCatalog(onLogout: () => void) {
               />
               <SettingsInfoRow
                 label={t("settings.storageMode")}
-                value={
-                  storageMode === "plain" ? t("auth.plain") : t("auth.encrypted")
-                }
+                value={t("auth.encrypted")}
               />
               <SettingsInfoRow
                 label={t("settings.accountCreated")}
@@ -159,36 +156,25 @@ export function useSettingsCatalog(onLogout: () => void) {
               <SettingsSubheading id="storage-settings-title">
                 {t("settings.storageAndEncryption")}
               </SettingsSubheading>
-              {storageMode === "encrypted" ? (
-                <div className="yord-body space-y-3 text-moss">
-                  <p>{t("settings.encryptedNote1")}</p>
-                  <p>{t("settings.encryptedNote2")}</p>
-                  <p>{t("settings.encryptedNote3")}</p>
-                  <p className="yord-notice yord-notice-warn">
-                    {t("settings.noPasswordRecovery")}
-                  </p>
-                </div>
-              ) : (
-                <div className="yord-notice yord-notice-warn space-y-1">
-                  <p className="font-medium text-ink">
-                    {t("settings.plainTitle")}
-                  </p>
-                  <p className="text-moss">{t("settings.plainBody")}</p>
-                </div>
-              )}
+              <div className="yord-body space-y-3 text-moss">
+                <p>{t("settings.encryptedNote1")}</p>
+                <p>{t("settings.encryptedNote2")}</p>
+                <p>{t("settings.encryptedNote3")}</p>
+                <p className="yord-notice yord-notice-warn">
+                  {t("settings.noPasswordRecovery")}
+                </p>
+              </div>
             </div>
             <div className="space-y-2 border-t border-rule pt-4">
               <SettingsSubheading id="vault-settings-title">
                 {t("settings.vaultAndLock")}
               </SettingsSubheading>
               <p className="yord-body text-moss">
-                {storageMode === "encrypted"
-                  ? locked
-                    ? t("settings.vaultLockedBody")
-                    : t("settings.vaultUnlockedBody")
-                  : t("settings.vaultPlainBody")}
+                {locked
+                  ? t("settings.vaultLockedBody")
+                  : t("settings.vaultUnlockedBody")}
               </p>
-              {storageMode === "encrypted" && !locked ? (
+              {!locked ? (
                 <Button
                   variant="secondary"
                   size="sm"

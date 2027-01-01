@@ -87,10 +87,6 @@ export const en = {
     "That username is already taken on this server. Sign in instead.",
   "auth.usernameHint":
     "3–64 characters. Letters, numbers, dots, dashes, and underscores.",
-  "auth.encryptedModeNote":
-    "Messages are encrypted at rest. Your account password unlocks the vault; there is no separate PIN.",
-  "auth.plainModeNote":
-    "This account stores messages without encryption. Anyone with access to the server files can read them.",
   "auth.signInAgainVault": "Sign in again to fetch your vault.",
   "auth.noVaultInTab": "This tab has no vault to unlock. Sign in again.",
   "auth.wrongPin": "That PIN did not unlock the vault.",
@@ -110,6 +106,8 @@ export const en = {
   "common.hide": "Hide",
   "auth.badCredentials": "The username or password did not match.",
   "auth.genericError": "That did not work. Try again.",
+  "auth.encryptedRequired":
+    "Encrypted storage is required. This account still uses legacy plain storage; migrate it, then sign in again.",
   "auth.sessionEnded": "Your session ended. Sign in again.",
   "auth.vaultLockedNotice":
     "The vault is locked. Unlock to read and send messages.",
@@ -118,19 +116,7 @@ export const en = {
   "auth.checkingServer": "Checking this server…",
   "auth.alreadySetUp":
     "This server is already set up. Taking you to sign in…",
-  "auth.storageQuestion": "Choose how this server stores messages.",
-  "auth.storageExplain":
-    "Encrypted mode protects stored content. Plain mode stores it unencrypted.",
-  "auth.storageEncryptedAtRest": "Encrypted at rest",
-  "auth.storageEncryptedHint":
-    "Your account password derives the key on this device. There is no separate PIN and no recovery if you forget it.",
-  "auth.storagePlainOption": "Plain, unencrypted",
-  "auth.storagePlainHint":
-    "Anyone who can read the server files can read your messages. Nothing is locked.",
-  "auth.storageHeading": "Storage",
   "auth.encrypted": "Encrypted",
-  "auth.plain": "Plain",
-
   "nav.conversations": "Conversations",
   "nav.sources": "Sources",
   "nav.later": "Later",
@@ -275,16 +261,10 @@ export const en = {
     "Anyone who steals the vault can guess a weak password offline. A longer password or a few unrelated words is safer.",
   "settings.noPasswordRecovery":
     "There is no password recovery. Losing the password loses the encrypted content.",
-  "settings.plainTitle":
-    "This account stores messages without encryption.",
-  "settings.plainBody":
-    "Anyone who can read the server files can read your messages and media. This was an explicit choice at registration; it is not a fallback.",
   "settings.vaultLockedBody":
     "The vault is locked. Read and send remain unavailable until you unlock with your password.",
   "settings.vaultUnlockedBody":
     "The vault is unlocked. Locking drops the server's key immediately; pending content becomes unreadable until the next unlock.",
-  "settings.vaultPlainBody":
-    "Plain-mode accounts are always unlocked. There is no vault key to drop.",
   "settings.autoLockNote":
     "After this many minutes without activity the vault locks on the server and in the web, mobile and desktop clients. 0 turns the idle lock off; the lock button still locks immediately.",
   "settings.legalAndSource": "Legal and source",
@@ -639,8 +619,6 @@ export const en = {
   "settings.backupDrive.loadError": "Could not load Google Drive backup status.",
   "settings.backupDrive.notConfiguredTitle": "Google Drive backup isn't configured on the server yet",
   "settings.backupDrive.notConfiguredBody": "An administrator must register a Google OAuth app and set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and BACKUP_TOKEN_KEY on the server before you can connect Drive. GOOGLE_REDIRECT_URI is optional and defaults to the server's /api/v1/backup/drive/callback URL.",
-  "settings.backupDrive.plainTitle": "Encrypted backups need an encrypted vault",
-  "settings.backupDrive.plainBody": "This account uses plain storage, so Google Drive backup is unavailable. Encrypted backups require an account with an encrypted vault.",
   "settings.backupDrive.lockedNote": "Unlock the ppipac vault to run a backup now. Automatic backups also resume after unlock.",
   "settings.backupDrive.connect": "Connect Google Drive",
   "settings.backupDrive.connecting": "Opening Google…",
@@ -724,7 +702,6 @@ export const en = {
   "settings.backupDrive.loadBackupsError": "Could not load backups from Google Drive.",
   "settings.backupDrive.noBackups": "No backups in your Google Drive yet.",
   "settings.backupDrive.error.notConfigured": "Google Drive backup is not configured on this server yet.",
-  "settings.backupDrive.error.plainMode": "Google Drive backup is only available for encrypted vaults.",
   "settings.backupDrive.error.reconnect": "Google Drive needs to be reconnected. Connect Google Drive again.",
   "settings.backupDrive.error.locked": "Unlock the ppipac vault first, then try the backup again.",
   "settings.backupDrive.error.notConnected": "Connect Google Drive first.",
@@ -1072,7 +1049,6 @@ export const en = {
   "auth.quickPin": "Quick PIN",
   "auth.registerEncryptedNote": "Encrypted on your server. The password unlocks it.",
   "auth.registerLede": "One password for sign-in and the vault.",
-  "auth.registerPlainNote": "Unencrypted. Anyone with the server files can read it.",
   "auth.savedKeyRejected": "The server did not accept the saved key. Unlock with your password.",
   "auth.serverDidNotAnswer": "Server did not answer.",
   "auth.serverKeyRejected": "The server did not accept that key.",
@@ -1121,7 +1097,6 @@ export const en = {
   "backup.server.error.generic": "Something went wrong with the server backup. Try again.",
   "backup.server.error.noPending": "There is no server backup left to move.",
   "backup.server.error.offline": "The server cannot be reached. Check your connection and try again.",
-  "backup.server.error.plainMode": "Google Drive backup is only available for encrypted vaults. This server backup can only be deleted.",
   "backup.server.error.session": "Your session has ended. Sign in again.",
   "backup.server.error.uploadFailed": "The backup could not be uploaded to Google Drive. Nothing was deleted; try again.",
   "backup.server.error.vaultLocked": "Unlock the ppipac vault first, then try again.",
@@ -1531,8 +1506,6 @@ export const en = {
   "details.ownWallpaper": "This chat uses its own image.",
   "details.phoneInvalid": "Enter a phone number with the country code.",
   "details.pin": "Pin",
-  "details.plainStorage": "Plain storage",
-  "details.plainWarning": "Anyone who can read the server files can read these messages.",
   "details.remove": "Remove",
   "details.removeMemberBody": "They lose access to this group's new messages. You can add them back later.",
   "details.removeMemberTitle": "Remove {name}?",
@@ -1571,7 +1544,6 @@ export const en = {
   "err.loginUnsupported": "This source does not support an interactive login.",
   "err.noServerConfigured": "No server is configured.",
   "err.noSessionToken": "No session token",
-  "err.plainModeUnsupported": "Bridge accounts need encrypted storage. This account is in plain mode.",
   "err.pollClosed": "That poll is closed.",
   "err.requestFailed": "The request failed.",
   "err.sessionEnded": "Your session has ended. Sign in again.",
@@ -2204,8 +2176,6 @@ export const en = {
   "settings.account.pinLengthError": "Use 4 to 12 digits.",
   "settings.account.pinMismatch": "The two PINs do not match.",
   "settings.account.pinSaveFailed": "The quick PIN could not be saved.",
-  "settings.account.plainNotice": "Plain mode is a deliberate choice. Moving to encrypted storage is not offered in this build.",
-  "settings.account.plainWarning": "Anyone who can read the server files can read your messages.",
   "settings.account.quickChecking": "Checking this device…",
   "settings.account.quickPasswordEveryLock": "The account password is needed after every lock.",
   "settings.account.quickPin": "Quick PIN",
@@ -2386,7 +2356,6 @@ export const en = {
   "status.lockedBody": "Locked. Unlock to read and send messages.",
   "status.locking": "Locking…",
   "status.manageAccounts": "Manage accounts & sources",
-  "status.plainBody": "Messages are stored without encryption. Anyone who can read the server files can read them.",
   "status.signedInAs": "Signed in as {username}",
   "status.sourcesConnected": "{connected} of {total} connected",
   "status.stateConnected": "Connected",
@@ -2408,7 +2377,6 @@ export const en = {
   "status.vault": "Vault",
   "status.vaultLocked": "Locked",
   "status.vaultOpen": "Open",
-  "status.vaultPlain": "Plain",
   "status.vaultSegment": "Vault {vault}",
   "status.whatsappConnectedBody": "Messages arrive through your bridge and sync here.",
   "status.whatsappErrorBody": "The bridge reported an error.",
@@ -2501,7 +2469,6 @@ export const en = {
   "settings.value.on": "On",
   "settings.value.onDemand": "On demand",
   "settings.value.oneAccount": "1 account",
-  "settings.value.plainStorage": "Plain storage",
   "settings.value.saving": "Saving…",
   "settings.value.schedulerOff": "Scheduler off",
   "settings.value.schedulerOn": "Scheduler on",

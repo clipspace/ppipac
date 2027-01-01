@@ -1,10 +1,10 @@
-import type {
-  InstanceResponse,
-  StorageMode,
-  UserRole,
-} from "@ppipac/contracts";
+import type { InstanceResponse, UserRole } from "@ppipac/contracts";
 
 import { PIN_MIN_LENGTH } from "@/lib/crypto";
+import {
+  ENCRYPTED_STORAGE_REQUIRED_MESSAGE,
+  isPlainStorageCode,
+} from "@/lib/storage-mode";
 
 export type { InstanceResponse, UserRole } from "@ppipac/contracts";
 
@@ -214,7 +214,6 @@ export interface SetupFormInput {
   username: string;
   password: string;
   passwordConfirm: string;
-  mode: StorageMode;
   pin?: string;
   pinConfirm?: string;
 }
@@ -244,7 +243,7 @@ export function validateSetupForm(input: SetupFormInput): SetupFormError | null 
   }
 
   // A PIN is optional: by default the account password wraps the vault.
-  if (input.mode === "encrypted" && input.pin) {
+  if (input.pin) {
     const pin = input.pin;
     if (pin.length < PIN_MIN_LENGTH) {
       return {
@@ -290,6 +289,9 @@ export function setupErrorMessage(error: unknown): string {
   ) {
     const status = (error as { status?: unknown }).status;
     const code = (error as { code?: unknown }).code;
+    if (isPlainStorageCode(code)) {
+      return ENCRYPTED_STORAGE_REQUIRED_MESSAGE;
+    }
     if (status === 409 || code === "conflict") {
       return "This server is already set up. Sign in with the owner account instead.";
     }

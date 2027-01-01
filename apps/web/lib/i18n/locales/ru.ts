@@ -85,10 +85,6 @@ export const ru: Record<TranslationKey, string> = {
     "Это имя пользователя уже занято на этом сервере. Войдите вместо этого.",
   "auth.usernameHint":
     "3–64 символа. Буквы, цифры, точки, дефисы и подчёркивания.",
-  "auth.encryptedModeNote":
-    "Сообщения шифруются в состоянии покоя. Пароль учётной записи разблокирует хранилище; отдельного PIN нет.",
-  "auth.plainModeNote":
-    "Эта учётная запись хранит сообщения без шифрования. Любой с доступом к файлам сервера может их прочитать.",
   "auth.signInAgainVault": "Войдите снова, чтобы получить хранилище.",
   "auth.noVaultInTab":
     "В этой вкладке нет хранилища для разблокировки. Войдите снова.",
@@ -109,6 +105,8 @@ export const ru: Record<TranslationKey, string> = {
   "common.hide": "Скрыть",
   "auth.badCredentials": "Имя пользователя или пароль не совпадают.",
   "auth.genericError": "Не получилось. Попробуйте снова.",
+  "auth.encryptedRequired":
+    "Encrypted storage is required. This account still uses legacy plain storage; migrate it, then sign in again.",
   "auth.sessionEnded": "Сеанс завершён. Войдите снова.",
   "auth.vaultLockedNotice":
     "Хранилище заблокировано. Разблокируйте его, чтобы читать и отправлять сообщения.",
@@ -116,19 +114,7 @@ export const ru: Record<TranslationKey, string> = {
     "Сервер недоступен. Показан последний сеанс; действия повторятся, когда он вернётся.",
   "auth.checkingServer": "Проверка сервера…",
   "auth.alreadySetUp": "Сервер уже настроен. Переходим ко входу…",
-  "auth.storageQuestion": "Выберите, как этот сервер хранит сообщения.",
-  "auth.storageExplain":
-    "Зашифрованный режим защищает сохранённое содержимое. Незашифрованный режим хранит его без защиты.",
-  "auth.storageEncryptedAtRest": "Зашифровано в состоянии покоя",
-  "auth.storageEncryptedHint":
-    "Пароль учётной записи выводит ключ на этом устройстве. Отдельного PIN нет, и восстановления при забытом пароле тоже.",
-  "auth.storagePlainOption": "Без шифрования",
-  "auth.storagePlainHint":
-    "Любой, кто может читать файлы сервера, может читать ваши сообщения. Ничего не заблокировано.",
-  "auth.storageHeading": "Хранилище",
   "auth.encrypted": "Зашифровано",
-  "auth.plain": "Без шифрования",
-
   "nav.conversations": "Разговоры",
   "nav.sources": "Источники",
   "nav.later": "Позже",
@@ -273,15 +259,10 @@ export const ru: Record<TranslationKey, string> = {
     "Тот, кто украдёт хранилище, может подбирать слабый пароль офлайн. Более длинный пароль или несколько несвязанных слов надёжнее.",
   "settings.noPasswordRecovery":
     "Восстановления пароля нет. Потеря пароля означает потерю зашифрованного содержимого.",
-  "settings.plainTitle": "Эта учётная запись хранит сообщения без шифрования.",
-  "settings.plainBody":
-    "Любой, кто может читать файлы сервера, может читать ваши сообщения и медиа. Это был явный выбор при регистрации, а не запасной вариант.",
   "settings.vaultLockedBody":
     "Хранилище заблокировано. Чтение и отправка недоступны, пока вы не разблокируете его паролем.",
   "settings.vaultUnlockedBody":
     "Хранилище разблокировано. Блокировка сразу отбрасывает ключ на сервере; ожидающее содержимое станет нечитаемым до следующей разблокировки.",
-  "settings.vaultPlainBody":
-    "Учётные записи в незашифрованном режиме всегда разблокированы. Ключа хранилища, который можно отбросить, нет.",
   "settings.autoLockNote":
     "Через столько минут бездействия хранилище блокируется на сервере и в веб-, мобильном и настольном клиентах. 0 отключает блокировку по бездействию; кнопка блокировки по-прежнему блокирует сразу.",
   "settings.legalAndSource": "Правовая информация и исходный код",
@@ -611,8 +592,6 @@ export const ru: Record<TranslationKey, string> = {
   "settings.backupDrive.loadError": "Не удалось загрузить состояние резервного копирования в Google Drive.",
   "settings.backupDrive.notConfiguredTitle": "Резервное копирование в Google Drive ещё не настроено на сервере",
   "settings.backupDrive.notConfiguredBody": "Администратор должен зарегистрировать приложение Google OAuth и задать на сервере GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET и BACKUP_TOKEN_KEY, прежде чем вы сможете подключить Drive. GOOGLE_REDIRECT_URI необязателен; по умолчанию используется URL сервера /api/v1/backup/drive/callback.",
-  "settings.backupDrive.plainTitle": "Для зашифрованных резервных копий нужно зашифрованное хранилище",
-  "settings.backupDrive.plainBody": "Эта учётная запись использует незашифрованное хранилище, поэтому резервное копирование в Google Drive недоступно. Зашифрованные резервные копии требуют учётную запись с зашифрованным хранилищем.",
   "settings.backupDrive.lockedNote": "Разблокируйте хранилище ppipac, чтобы создать резервную копию сейчас. Автоматические резервные копии также возобновятся после разблокировки.",
   "settings.backupDrive.connect": "Подключить Google Drive",
   "settings.backupDrive.connecting": "Открытие Google…",
@@ -696,7 +675,6 @@ export const ru: Record<TranslationKey, string> = {
   "settings.backupDrive.loadBackupsError": "Не удалось загрузить резервные копии из Google Drive.",
   "settings.backupDrive.noBackups": "В вашем Google Drive ещё нет резервных копий.",
   "settings.backupDrive.error.notConfigured": "Резервное копирование в Google Drive ещё не настроено на этом сервере.",
-  "settings.backupDrive.error.plainMode": "Резервное копирование в Google Drive доступно только для зашифрованных хранилищ.",
   "settings.backupDrive.error.reconnect": "Google Drive нужно переподключить. Подключите Google Drive снова.",
   "settings.backupDrive.error.locked": "Сначала разблокируйте хранилище ppipac, затем повторите попытку резервного копирования.",
   "settings.backupDrive.error.notConnected": "Сначала подключите Google Drive.",
@@ -1044,7 +1022,6 @@ export const ru: Record<TranslationKey, string> = {
   "auth.quickPin": "Quick PIN",
   "auth.registerEncryptedNote": "Encrypted on your server. The password unlocks it.",
   "auth.registerLede": "One password for sign-in and the vault.",
-  "auth.registerPlainNote": "Unencrypted. Anyone with the server files can read it.",
   "auth.savedKeyRejected": "The server did not accept the saved key. Unlock with your password.",
   "auth.serverDidNotAnswer": "Server did not answer.",
   "auth.serverKeyRejected": "The server did not accept that key.",
@@ -1093,7 +1070,6 @@ export const ru: Record<TranslationKey, string> = {
   "backup.server.error.generic": "Something went wrong with the server backup. Try again.",
   "backup.server.error.noPending": "There is no server backup left to move.",
   "backup.server.error.offline": "The server cannot be reached. Check your connection and try again.",
-  "backup.server.error.plainMode": "Google Drive backup is only available for encrypted vaults. This server backup can only be deleted.",
   "backup.server.error.session": "Your session has ended. Sign in again.",
   "backup.server.error.uploadFailed": "The backup could not be uploaded to Google Drive. Nothing was deleted; try again.",
   "backup.server.error.vaultLocked": "Unlock the ppipac vault first, then try again.",
@@ -1503,8 +1479,6 @@ export const ru: Record<TranslationKey, string> = {
   "details.ownWallpaper": "This chat uses its own image.",
   "details.phoneInvalid": "Enter a phone number with the country code.",
   "details.pin": "Pin",
-  "details.plainStorage": "Plain storage",
-  "details.plainWarning": "Anyone who can read the server files can read these messages.",
   "details.remove": "Remove",
   "details.removeMemberBody": "They lose access to this group's new messages. You can add them back later.",
   "details.removeMemberTitle": "Remove {name}?",
@@ -1543,7 +1517,6 @@ export const ru: Record<TranslationKey, string> = {
   "err.loginUnsupported": "This source does not support an interactive login.",
   "err.noServerConfigured": "No server is configured.",
   "err.noSessionToken": "No session token",
-  "err.plainModeUnsupported": "Bridge accounts need encrypted storage. This account is in plain mode.",
   "err.pollClosed": "That poll is closed.",
   "err.requestFailed": "The request failed.",
   "err.sessionEnded": "Your session has ended. Sign in again.",
@@ -2176,8 +2149,6 @@ export const ru: Record<TranslationKey, string> = {
   "settings.account.pinLengthError": "Use 4 to 12 digits.",
   "settings.account.pinMismatch": "The two PINs do not match.",
   "settings.account.pinSaveFailed": "The quick PIN could not be saved.",
-  "settings.account.plainNotice": "Plain mode is a deliberate choice. Moving to encrypted storage is not offered in this build.",
-  "settings.account.plainWarning": "Anyone who can read the server files can read your messages.",
   "settings.account.quickChecking": "Checking this device…",
   "settings.account.quickPasswordEveryLock": "The account password is needed after every lock.",
   "settings.account.quickPin": "Quick PIN",
@@ -2358,7 +2329,6 @@ export const ru: Record<TranslationKey, string> = {
   "status.lockedBody": "Locked. Unlock to read and send messages.",
   "status.locking": "Locking…",
   "status.manageAccounts": "Manage accounts & sources",
-  "status.plainBody": "Messages are stored without encryption. Anyone who can read the server files can read them.",
   "status.signedInAs": "Signed in as {username}",
   "status.sourcesConnected": "{connected} of {total} connected",
   "status.stateConnected": "Connected",
@@ -2380,7 +2350,6 @@ export const ru: Record<TranslationKey, string> = {
   "status.vault": "Vault",
   "status.vaultLocked": "Locked",
   "status.vaultOpen": "Open",
-  "status.vaultPlain": "Plain",
   "status.vaultSegment": "Vault {vault}",
   "status.whatsappConnectedBody": "Messages arrive through your bridge and sync here.",
   "status.whatsappErrorBody": "The bridge reported an error.",
@@ -2473,7 +2442,6 @@ export const ru: Record<TranslationKey, string> = {
   "settings.value.on": "On",
   "settings.value.onDemand": "On demand",
   "settings.value.oneAccount": "1 account",
-  "settings.value.plainStorage": "Plain storage",
   "settings.value.saving": "Saving…",
   "settings.value.schedulerOff": "Scheduler off",
   "settings.value.schedulerOn": "Scheduler on",

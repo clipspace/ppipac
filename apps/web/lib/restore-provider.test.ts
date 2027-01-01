@@ -14,7 +14,6 @@ vi.mock("@/components/providers", () => ({
   useAuth: () => ({
     user: { id: "u1", username: "alice" },
     status: "unlocked",
-    storageMode: "encrypted",
     restorePending: false,
     startRestore: state.startRestore,
     settleWithRestore: state.settle,

@@ -96,7 +96,6 @@ export const SETTINGS_SECTION_META: readonly SettingsSectionMeta[] = [
       "lock now",
       "encryption",
       "storage mode",
-      "plain",
       "encrypted",
       "auto-lock",
     ],
@@ -381,7 +380,6 @@ export function settingsSectionFromHash(
 }
 
 export interface SettingsIndexState {
-  storageMode: string | null;
   locked: boolean;
   accountCount: number;
   appearanceName: string;
@@ -409,9 +407,6 @@ export function settingsSectionValue(
 ): string | undefined {
   switch (id) {
     case "account":
-      if (state.storageMode === "plain") {
-        return t("settings.value.plainStorage");
-      }
       return t(state.locked ? "settings.value.locked" : "settings.value.unlocked");
     case "security":
       return t(state.locked ? "settings.value.locked" : "settings.value.unlocked");

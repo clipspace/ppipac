@@ -1,5 +1,3 @@
-import type { StorageMode } from "@ppipac/contracts";
-
 import {
   openOutboxMedia,
   openOutboxPayload,
@@ -22,10 +20,11 @@ import {
  * the entry. Both layers fall back to in-memory maps when storage is blocked
  * (private windows, Node tests).
  *
- * Encrypted accounts seal both the queue envelope and pending blobs with the
- * unlocked vault DEK. A locked vault has no key, so the stored queue/media
- * stays unreadable and cannot be replaced with a plaintext downgrade; the
- * envelope keeps only a message count for the unlock screen's warning.
+ * All accounts are encrypted: both the queue envelope and pending blobs are
+ * sealed with the unlocked vault DEK. A locked vault has no key, so the stored
+ * queue/media stays unreadable and cannot be replaced with a plaintext
+ * downgrade; the envelope keeps only a message count for the unlock screen's
+ * warning.
  *
  * Every tab of the user shares the stored queue, so a tab never writes its own
  * list over it: {@link commitOutboxEntries} applies only what that tab changed.
@@ -47,24 +46,8 @@ const memoryBlobs = new Map<string, StoredMediaValue>();
 const memoryBackedKeys = new Set<string>();
 
 export interface OutboxStorageOptions {
-  /** Account storage mode. When omitted, a key implies encrypted. */
-  mode?: StorageMode;
-  /** Unlocked vault DEK; required for encrypted reads/writes. */
+  /** Unlocked vault DEK; required for every read/write. */
   key?: Uint8Array | null;
-}
-
-interface ResolvedProtection {
-  encrypted: boolean;
-  key: Uint8Array | null;
-}
-
-function resolveProtection(
-  options?: OutboxStorageOptions,
-): ResolvedProtection {
-  const encrypted =
-    options?.mode === "encrypted" ||
-    (options?.mode === undefined && Boolean(options?.key));
-  return { encrypted, key: encrypted ? (options?.key ?? null) : null };
 }
 
 interface StoredOutboxEnvelope {
@@ -195,10 +178,9 @@ export function loadOutboxEntries(
   userId: string,
   options?: OutboxStorageOptions,
 ): OutboxEntry[] {
-  const { encrypted, key } = resolveProtection(options);
+  const key = options?.key ?? null;
   const raw = readRaw(storageKey(userId));
   if (!raw) return [];
-  if (!encrypted) return filterWipedEntries(userId, parseOutboxEntries(raw));
   if (!key) return [];
   const envelope = parseEncryptedEnvelope(raw);
   if (!envelope) return [];
@@ -212,15 +194,11 @@ export function saveOutboxEntries(
   entries: readonly OutboxEntry[],
   options?: OutboxStorageOptions,
 ): boolean {
-  const { encrypted, key } = resolveProtection(options);
+  const key = options?.key ?? null;
   const keyName = storageKey(userId);
   const surviving = filterWipedEntries(userId, entries);
   if (surviving.length === 0) {
     removeRaw(keyName);
-    return true;
-  }
-  if (!encrypted) {
-    writeRaw(keyName, serializeOutboxEntries(surviving));
     return true;
   }
   if (!key) return false;
@@ -246,17 +224,13 @@ function loadRemoved(
   userId: string,
   options?: OutboxStorageOptions,
 ): Map<string, number> {
-  const { encrypted, key } = resolveProtection(options);
+  const key = options?.key ?? null;
   const raw = readRaw(`${REMOVED_KEY_PREFIX}${userId}`);
-  let text = raw;
-  if (encrypted) {
-    if (!raw || !key) return new Map();
-    const envelope = parseEncryptedEnvelope(raw);
-    if (!envelope) return new Map();
-    text = openOutboxPayload(key, `${userId}:removed`, envelope.data);
-    if (text === null) return new Map();
-  }
-  if (!text) return new Map();
+  if (!raw || !key) return new Map();
+  const envelope = parseEncryptedEnvelope(raw);
+  if (!envelope) return new Map();
+  const text = openOutboxPayload(key, `${userId}:removed`, envelope.data);
+  if (text === null) return new Map();
   try {
     const parsed: unknown = JSON.parse(text);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -278,17 +252,13 @@ function saveRemoved(
   now: number,
   options?: OutboxStorageOptions,
 ): void {
-  const { encrypted, key } = resolveProtection(options);
+  const key = options?.key ?? null;
   const kept = [...removed]
     .filter(([, at]) => now - at < REMOVED_TTL_MS)
     .sort((a, b) => b[1] - a[1])
     .slice(0, REMOVED_MAX);
   const keyName = `${REMOVED_KEY_PREFIX}${userId}`;
   const text = JSON.stringify(Object.fromEntries(kept));
-  if (!encrypted) {
-    writeRaw(keyName, text);
-    return;
-  }
   if (!key) return;
   try {
     const envelope: StoredOutboxEnvelope = {
@@ -335,9 +305,8 @@ export function commitOutboxEntries(
   now = Date.now(),
   options?: OutboxStorageOptions,
 ): OutboxEntry[] {
-  const { encrypted, key } = resolveProtection(options);
-  // Locked encrypted account: never touch the sealed queue or write plaintext.
-  if (encrypted && !key) return [...next];
+  // Locked vault: never touch the sealed queue or write plaintext.
+  if (!options?.key) return [...next];
   const alivePrevious = filterWipedEntries(userId, previous);
   const aliveNext = filterWipedEntries(userId, next);
   const before = new Map(alivePrevious.map((entry) => [entry.client_id, entry]));
@@ -372,8 +341,7 @@ export function syncOutboxEntries(
   mine: readonly OutboxEntry[],
   options?: OutboxStorageOptions,
 ): OutboxEntry[] {
-  const { encrypted, key } = resolveProtection(options);
-  if (encrypted && !key) return [...mine];
+  if (!options?.key) return [...mine];
   const aliveMine = filterWipedEntries(userId, mine);
   const stored = loadOutboxEntries(userId, options);
   const merged = mergeOutboxEntries(
@@ -392,17 +360,11 @@ export function unsentMessageCount(
 ): number {
   const raw = readRaw(storageKey(userId));
   if (!raw) return 0;
-  const { encrypted, key } = resolveProtection(options);
+  const key = options?.key ?? null;
   const envelope = parseEncryptedEnvelope(raw);
-  if (encrypted) {
-    if (!key) return envelope?.count ?? 0;
-    return loadOutboxEntries(userId, options).length;
-  }
-  if (envelope) {
-    // The unlock screen asks without a key only to warn that a queue exists.
-    return envelope.count;
-  }
-  return parseOutboxEntries(raw).length;
+  if (!envelope) return 0;
+  if (!key) return envelope.count;
+  return loadOutboxEntries(userId, options).length;
 }
 
 /** Explicit sign-out: forget the queue and its files, in every tab. */
@@ -437,8 +399,7 @@ export async function pruneOutboxMedia(
   userId: string,
   options?: OutboxStorageOptions,
 ): Promise<void> {
-  const { encrypted, key } = resolveProtection(options);
-  if (encrypted && !key) return;
+  if (!options?.key) return;
   await deleteStoredMedia(
     // The queue is read after the keys: an entry is stored before its file.
     (key) =>
@@ -503,19 +464,15 @@ export async function saveOutboxMedia(
   blob: Blob,
   options?: OutboxStorageOptions,
 ): Promise<boolean> {
-  const { encrypted, key } = resolveProtection(options);
-  let value: StoredMediaValue;
-  if (encrypted) {
-    if (!key) return false;
-    try {
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      const sealed = sealOutboxMedia(key, userId, clientId, bytes);
-      value = { version: 1, encrypted: true, data: sealed };
-    } catch {
-      return false;
-    }
-  } else {
-    value = blob;
+  const key = options?.key ?? null;
+  if (!key) return false;
+  let value: EncryptedMediaRecord;
+  try {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const sealed = sealOutboxMedia(key, userId, clientId, bytes);
+    value = { version: 1, encrypted: true, data: sealed };
+  } catch {
+    return false;
   }
   const keyName = mediaKey(userId, clientId);
   memoryBlobs.set(keyName, value);
@@ -546,20 +503,16 @@ export async function saveOutboxMedia(
 
 function decodeStoredMedia(
   value: unknown,
-  encrypted: boolean,
   key: Uint8Array | null,
   userId: string,
   clientId: string,
 ): Blob | null {
-  if (encrypted) {
-    if (!key || !isEncryptedMediaRecord(value)) return null;
-    const bytes = openOutboxMedia(key, userId, clientId, value.data);
-    if (!bytes) return null;
-    const copy = new Uint8Array(bytes.length);
-    copy.set(bytes);
-    return new Blob([copy.buffer]);
-  }
-  return typeof Blob !== "undefined" && value instanceof Blob ? value : null;
+  if (!key || !isEncryptedMediaRecord(value)) return null;
+  const bytes = openOutboxMedia(key, userId, clientId, value.data);
+  if (!bytes) return null;
+  const copy = new Uint8Array(bytes.length);
+  copy.set(bytes);
+  return new Blob([copy.buffer]);
 }
 
 export async function loadOutboxMedia(
@@ -567,11 +520,11 @@ export async function loadOutboxMedia(
   clientId: string,
   options?: OutboxStorageOptions,
 ): Promise<Blob | null> {
-  const { encrypted, key } = resolveProtection(options);
+  const key = options?.key ?? null;
   const keyName = mediaKey(userId, clientId);
   const cached = memoryBlobs.get(keyName);
   if (cached) {
-    return decodeStoredMedia(cached, encrypted, key, userId, clientId);
+    return decodeStoredMedia(cached, key, userId, clientId);
   }
   const db = await openMediaDb();
   if (!db) return null;
@@ -582,7 +535,7 @@ export async function loadOutboxMedia(
       request.onsuccess = () => {
         const value: unknown = request.result;
         db.close();
-        resolve(decodeStoredMedia(value, encrypted, key, userId, clientId));
+        resolve(decodeStoredMedia(value, key, userId, clientId));
       };
       request.onerror = () => {
         db.close();

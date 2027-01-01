@@ -3,11 +3,9 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
-import type { StorageMode } from "@ppipac/contracts";
 
 import { AuthShell } from "@/components/auth/auth-shell";
 import { GuestOnly } from "@/components/auth/require-auth";
-import { StorageModeFieldset } from "@/components/auth/storage-mode-fieldset";
 import { useInstance } from "@/components/instance-provider";
 import { authErrorMessage, useAuth } from "@/components/providers";
 import { Button, buttonClass } from "@/components/ui/button";
@@ -42,7 +40,6 @@ function RegisterForm() {
   const { t } = useI18n();
   const router = useRouter();
   const { instance, refresh } = useInstance();
-  const [mode, setMode] = useState<StorageMode>("encrypted");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [passwordConfirm, setPasswordConfirm] = useState("");
@@ -97,7 +94,7 @@ function RegisterForm() {
         setPending(false);
         return;
       }
-      const result = await register({ username: username.trim(), password, mode });
+      const result = await register({ username: username.trim(), password });
       const returnTo = consumeReturnTo();
       router.replace(result.locked ? "/unlock" : (returnTo ?? "/app"));
     } catch (cause) {
@@ -277,18 +274,6 @@ function RegisterForm() {
           </div>
         </Field>
 
-        <StorageModeFieldset mode={mode} onChange={setMode} />
-
-        {mode === "encrypted" ? (
-          <p className="yord-notice yord-notice-signal text-meta leading-[18px]">
-            {t("auth.encryptedModeNote")}
-          </p>
-        ) : (
-          <p className="yord-notice yord-notice-warn text-meta leading-[18px]">
-            {t("auth.plainModeNote")}
-          </p>
-        )}
-
         {error ? (
           <p
             id="register-error"
@@ -307,11 +292,7 @@ function RegisterForm() {
           disabled={pending || !username.trim() || !password || !passwordConfirm}
           aria-busy={pending}
         >
-          {pending
-            ? mode === "encrypted"
-              ? t("auth.creatingVault")
-              : t("auth.creatingAccount")
-            : t("auth.createAccount")}
+          {pending ? t("auth.creatingVault") : t("auth.createAccount")}
         </Button>
 
         <p className="yord-micro">{t("auth.keyDerivedOnDevice")}</p>

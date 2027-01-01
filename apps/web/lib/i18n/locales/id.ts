@@ -82,10 +82,6 @@ export const id: Record<TranslationKey, string> = {
     "Nama pengguna itu sudah dipakai di server ini. Silakan masuk saja.",
   "auth.usernameHint":
     "3–64 karakter. Huruf, angka, titik, tanda hubung, dan garis bawah.",
-  "auth.encryptedModeNote":
-    "Pesan dienkripsi saat disimpan. Kata sandi akunmu membuka kunci brankas; tidak ada PIN terpisah.",
-  "auth.plainModeNote":
-    "Akun ini menyimpan pesan tanpa enkripsi. Siapa pun yang dapat mengakses file server dapat membacanya.",
   "auth.signInAgainVault": "Masuk kembali untuk mengambil brankasmu.",
   "auth.noVaultInTab": "Tab ini tidak memiliki brankas untuk dibuka kuncinya. Masuk kembali.",
   "auth.wrongPin": "PIN itu tidak membuka kunci brankas.",
@@ -105,6 +101,8 @@ export const id: Record<TranslationKey, string> = {
   "common.hide": "Sembunyikan",
   "auth.badCredentials": "Nama pengguna atau kata sandi tidak cocok.",
   "auth.genericError": "Itu tidak berhasil. Coba lagi.",
+  "auth.encryptedRequired":
+    "Encrypted storage is required. This account still uses legacy plain storage; migrate it, then sign in again.",
   "auth.sessionEnded": "Sesi kamu berakhir. Masuk kembali.",
   "auth.vaultLockedNotice":
     "Brankas terkunci. Buka kunci untuk membaca dan mengirim pesan.",
@@ -113,19 +111,7 @@ export const id: Record<TranslationKey, string> = {
   "auth.checkingServer": "Memeriksa server ini…",
   "auth.alreadySetUp":
     "Server ini sudah disiapkan. Mengarahkan ke halaman masuk…",
-  "auth.storageQuestion": "Pilih cara server ini menyimpan pesan.",
-  "auth.storageExplain":
-    "Mode terenkripsi melindungi konten tersimpan. Mode biasa menyimpannya tanpa enkripsi.",
-  "auth.storageEncryptedAtRest": "Terenkripsi saat disimpan",
-  "auth.storageEncryptedHint":
-    "Kata sandi akunmu menurunkan kunci di perangkat ini. Tidak ada PIN terpisah dan tidak ada pemulihan jika kamu lupa.",
-  "auth.storagePlainOption": "Biasa, tanpa enkripsi",
-  "auth.storagePlainHint":
-    "Siapa pun yang dapat membaca file server dapat membaca pesanmu. Tidak ada yang terkunci.",
-  "auth.storageHeading": "Penyimpanan",
   "auth.encrypted": "Terenkripsi",
-  "auth.plain": "Biasa",
-
   "nav.conversations": "Percakapan",
   "nav.sources": "Sumber",
   "nav.later": "Nanti",
@@ -270,16 +256,10 @@ export const id: Record<TranslationKey, string> = {
     "Siapa pun yang mencuri brankas dapat menebak kata sandi lemah secara offline. Kata sandi yang lebih panjang atau beberapa kata yang tidak berhubungan lebih aman.",
   "settings.noPasswordRecovery":
     "Tidak ada pemulihan kata sandi. Kehilangan kata sandi berarti kehilangan konten terenkripsi.",
-  "settings.plainTitle":
-    "Akun ini menyimpan pesan tanpa enkripsi.",
-  "settings.plainBody":
-    "Siapa pun yang dapat membaca file server dapat membaca pesan dan mediamu. Ini adalah pilihan eksplisit saat pendaftaran; bukan cadangan.",
   "settings.vaultLockedBody":
     "Brankas terkunci. Membaca dan mengirim tetap tidak tersedia sampai kamu membuka kunci dengan kata sandimu.",
   "settings.vaultUnlockedBody":
     "Brankas terbuka. Mengunci langsung membuang kunci server; konten yang tertunda menjadi tidak terbaca sampai pembukaan berikutnya.",
-  "settings.vaultPlainBody":
-    "Akun mode biasa selalu terbuka. Tidak ada kunci brankas untuk dibuang.",
   "settings.autoLockNote":
     "Setelah sekian menit tanpa aktivitas, brankas terkunci di server dan di klien web, seluler, serta desktop. 0 menonaktifkan kunci otomatis saat tidak aktif; tombol kunci tetap mengunci seketika.",
   "settings.legalAndSource": "Hukum dan sumber",
@@ -606,8 +586,6 @@ export const id: Record<TranslationKey, string> = {
   "settings.backupDrive.loadError": "Tidak dapat memuat status cadangan Google Drive.",
   "settings.backupDrive.notConfiguredTitle": "Cadangan Google Drive belum dikonfigurasi di server",
   "settings.backupDrive.notConfiguredBody": "Administrator harus mendaftarkan aplikasi Google OAuth dan menetapkan GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, dan BACKUP_TOKEN_KEY di server sebelum Anda dapat menghubungkan Drive. GOOGLE_REDIRECT_URI bersifat opsional dan secara default mengarah ke URL /api/v1/backup/drive/callback milik server.",
-  "settings.backupDrive.plainTitle": "Cadangan terenkripsi memerlukan brankas terenkripsi",
-  "settings.backupDrive.plainBody": "Akun ini menggunakan penyimpanan biasa, jadi cadangan Google Drive tidak tersedia. Cadangan terenkripsi memerlukan akun dengan brankas terenkripsi.",
   "settings.backupDrive.lockedNote": "Buka kunci brankas ppipac untuk menjalankan cadangan sekarang. Cadangan otomatis juga berlanjut setelah dibuka kuncinya.",
   "settings.backupDrive.connect": "Hubungkan Google Drive",
   "settings.backupDrive.connecting": "Membuka Google…",
@@ -691,7 +669,6 @@ export const id: Record<TranslationKey, string> = {
   "settings.backupDrive.loadBackupsError": "Tidak dapat memuat cadangan dari Google Drive.",
   "settings.backupDrive.noBackups": "Belum ada cadangan di Google Drive-mu.",
   "settings.backupDrive.error.notConfigured": "Cadangan Google Drive belum dikonfigurasi di server ini.",
-  "settings.backupDrive.error.plainMode": "Cadangan Google Drive hanya tersedia untuk brankas terenkripsi.",
   "settings.backupDrive.error.reconnect": "Google Drive perlu dihubungkan ulang. Hubungkan Google Drive lagi.",
   "settings.backupDrive.error.locked": "Buka kunci brankas ppipac dulu, lalu coba cadangkan lagi.",
   "settings.backupDrive.error.notConnected": "Hubungkan Google Drive dulu.",
@@ -1039,7 +1016,6 @@ export const id: Record<TranslationKey, string> = {
   "auth.quickPin": "Quick PIN",
   "auth.registerEncryptedNote": "Encrypted on your server. The password unlocks it.",
   "auth.registerLede": "One password for sign-in and the vault.",
-  "auth.registerPlainNote": "Unencrypted. Anyone with the server files can read it.",
   "auth.savedKeyRejected": "The server did not accept the saved key. Unlock with your password.",
   "auth.serverDidNotAnswer": "Server did not answer.",
   "auth.serverKeyRejected": "The server did not accept that key.",
@@ -1088,7 +1064,6 @@ export const id: Record<TranslationKey, string> = {
   "backup.server.error.generic": "Something went wrong with the server backup. Try again.",
   "backup.server.error.noPending": "There is no server backup left to move.",
   "backup.server.error.offline": "The server cannot be reached. Check your connection and try again.",
-  "backup.server.error.plainMode": "Google Drive backup is only available for encrypted vaults. This server backup can only be deleted.",
   "backup.server.error.session": "Your session has ended. Sign in again.",
   "backup.server.error.uploadFailed": "The backup could not be uploaded to Google Drive. Nothing was deleted; try again.",
   "backup.server.error.vaultLocked": "Unlock the ppipac vault first, then try again.",
@@ -1498,8 +1473,6 @@ export const id: Record<TranslationKey, string> = {
   "details.ownWallpaper": "This chat uses its own image.",
   "details.phoneInvalid": "Enter a phone number with the country code.",
   "details.pin": "Pin",
-  "details.plainStorage": "Plain storage",
-  "details.plainWarning": "Anyone who can read the server files can read these messages.",
   "details.remove": "Remove",
   "details.removeMemberBody": "They lose access to this group's new messages. You can add them back later.",
   "details.removeMemberTitle": "Remove {name}?",
@@ -1538,7 +1511,6 @@ export const id: Record<TranslationKey, string> = {
   "err.loginUnsupported": "This source does not support an interactive login.",
   "err.noServerConfigured": "No server is configured.",
   "err.noSessionToken": "No session token",
-  "err.plainModeUnsupported": "Bridge accounts need encrypted storage. This account is in plain mode.",
   "err.pollClosed": "That poll is closed.",
   "err.requestFailed": "The request failed.",
   "err.sessionEnded": "Your session has ended. Sign in again.",
@@ -2171,8 +2143,6 @@ export const id: Record<TranslationKey, string> = {
   "settings.account.pinLengthError": "Use 4 to 12 digits.",
   "settings.account.pinMismatch": "The two PINs do not match.",
   "settings.account.pinSaveFailed": "The quick PIN could not be saved.",
-  "settings.account.plainNotice": "Plain mode is a deliberate choice. Moving to encrypted storage is not offered in this build.",
-  "settings.account.plainWarning": "Anyone who can read the server files can read your messages.",
   "settings.account.quickChecking": "Checking this device…",
   "settings.account.quickPasswordEveryLock": "The account password is needed after every lock.",
   "settings.account.quickPin": "Quick PIN",
@@ -2353,7 +2323,6 @@ export const id: Record<TranslationKey, string> = {
   "status.lockedBody": "Locked. Unlock to read and send messages.",
   "status.locking": "Locking…",
   "status.manageAccounts": "Manage accounts & sources",
-  "status.plainBody": "Messages are stored without encryption. Anyone who can read the server files can read them.",
   "status.signedInAs": "Signed in as {username}",
   "status.sourcesConnected": "{connected} of {total} connected",
   "status.stateConnected": "Connected",
@@ -2375,7 +2344,6 @@ export const id: Record<TranslationKey, string> = {
   "status.vault": "Vault",
   "status.vaultLocked": "Locked",
   "status.vaultOpen": "Open",
-  "status.vaultPlain": "Plain",
   "status.vaultSegment": "Vault {vault}",
   "status.whatsappConnectedBody": "Messages arrive through your bridge and sync here.",
   "status.whatsappErrorBody": "The bridge reported an error.",
@@ -2468,7 +2436,6 @@ export const id: Record<TranslationKey, string> = {
   "settings.value.on": "On",
   "settings.value.onDemand": "On demand",
   "settings.value.oneAccount": "1 account",
-  "settings.value.plainStorage": "Plain storage",
   "settings.value.saving": "Saving…",
   "settings.value.schedulerOff": "Scheduler off",
   "settings.value.schedulerOn": "Scheduler on",

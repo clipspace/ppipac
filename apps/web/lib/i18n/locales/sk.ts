@@ -82,10 +82,6 @@ export const sk: Record<TranslationKey, string> = {
     "Toto používateľské meno je na tomto serveri už obsadené. Namiesto toho sa prihláste.",
   "auth.usernameHint":
     "3–64 znakov. Písmená, čísla, bodky, pomlčky a podčiarkovníky.",
-  "auth.encryptedModeNote":
-    "Správy sú šifrované v pokoji. Trezor odomyká vaše heslo účtu; neexistuje samostatný PIN.",
-  "auth.plainModeNote":
-    "Tento účet ukladá správy bez šifrovania. Ktokoľvek s prístupom k súborom servera ich môže čítať.",
   "auth.signInAgainVault": "Prihláste sa znova, aby sa načítal váš trezor.",
   "auth.noVaultInTab": "Táto karta nemá trezor na odomknutie. Prihláste sa znova.",
   "auth.wrongPin": "Tento PIN neodomkol trezor.",
@@ -105,6 +101,8 @@ export const sk: Record<TranslationKey, string> = {
   "common.hide": "Skryť",
   "auth.badCredentials": "Používateľské meno alebo heslo nesedí.",
   "auth.genericError": "Nepodarilo sa. Skúste znova.",
+  "auth.encryptedRequired":
+    "Encrypted storage is required. This account still uses legacy plain storage; migrate it, then sign in again.",
   "auth.sessionEnded": "Vaša relácia skončila. Prihláste sa znova.",
   "auth.vaultLockedNotice":
     "Trezor je zamknutý. Odemknite ho na čítanie a odosielanie správ.",
@@ -113,19 +111,7 @@ export const sk: Record<TranslationKey, string> = {
   "auth.checkingServer": "Kontroluje sa tento server…",
   "auth.alreadySetUp":
     "Tento server je už nastavený. Presúvame vás na prihlásenie…",
-  "auth.storageQuestion": "Vyberte, ako tento server ukladá správy.",
-  "auth.storageExplain":
-    "Šifrovaný režim chráni uložený obsah. Nešifrovaný režim ho ukladá bez šifrovania.",
-  "auth.storageEncryptedAtRest": "Šifrované v pokoji",
-  "auth.storageEncryptedHint":
-    "Heslo vášho účtu odvodzuje kľúč v tomto zariadení. Neexistuje samostatný PIN ani obnova, ak ho zabudnete.",
-  "auth.storagePlainOption": "Nešifrovaný",
-  "auth.storagePlainHint":
-    "Ktokoľvek, kto môže čítať súbory servera, môže čítať vaše správy. Nič nie je zamknuté.",
-  "auth.storageHeading": "Úložisko",
   "auth.encrypted": "Šifrovaný",
-  "auth.plain": "Nešifrovaný",
-
   "nav.conversations": "Konverzácie",
   "nav.sources": "Zdroje",
   "nav.later": "Neskôr",
@@ -270,16 +256,10 @@ export const sk: Record<TranslationKey, string> = {
     "Ktokoľvek, kto ukradne trezor, môže slabé heslo hádať offline. Dlhšie heslo alebo niekoľko nesúvisiacich slov je bezpečnejšie.",
   "settings.noPasswordRecovery":
     "Neexistuje obnova hesla. Stratou hesla prídete o šifrovaný obsah.",
-  "settings.plainTitle":
-    "Tento účet ukladá správy bez šifrovania.",
-  "settings.plainBody":
-    "Ktokoľvek, kto môže čítať súbory servera, môže čítať vaše správy a médiá. Bol to výslovný výber pri registrácii; nie je to náhradné riešenie.",
   "settings.vaultLockedBody":
     "Trezor je zamknutý. Čítanie a odosielanie nie sú dostupné, kým ho neodomknete heslom.",
   "settings.vaultUnlockedBody":
     "Trezor je odomknutý. Zamknutím sa kľúč servera okamžite zahodí; čakajúci obsah bude nečitateľný až do ďalšieho odomknutia.",
-  "settings.vaultPlainBody":
-    "Účty v nešifrovanom režime sú vždy odomknuté. Neexistuje žiadny kľúč trezora, ktorý by sa dal zahodiť.",
   "settings.autoLockNote":
     "Po tomto počte minút bez aktivity sa trezor zamkne na serveri a v klientoch pre web, mobil a počítač. 0 vypne zámok pri nečinnosti; tlačidlo zámku stále zamkne okamžite.",
   "settings.legalAndSource": "Právne informácie a zdroj",
@@ -606,8 +586,6 @@ export const sk: Record<TranslationKey, string> = {
   "settings.backupDrive.loadError": "Stav zálohy na Google Drive sa nepodarilo načítať.",
   "settings.backupDrive.notConfiguredTitle": "Záloha na Google Drive zatiaľ nie je na serveri nastavená",
   "settings.backupDrive.notConfiguredBody": "Správca musí zaregistrovať aplikáciu Google OAuth a na serveri nastaviť GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET a BACKUP_TOKEN_KEY, než bude možné Drive pripojiť. GOOGLE_REDIRECT_URI je voliteľné a predvolene ukazuje na URL /api/v1/backup/drive/callback servera.",
-  "settings.backupDrive.plainTitle": "Šifrované zálohy potrebujú šifrovaný trezor",
-  "settings.backupDrive.plainBody": "Tento účet používa nešifrované úložisko, takže záloha na Google Drive nie je dostupná. Šifrované zálohy vyžadujú účet so šifrovaným trezorom.",
   "settings.backupDrive.lockedNote": "Ak chcete teraz spustiť zálohu, odomknite trezor ppipac. Automatické zálohy sa po odomknutí tiež obnovia.",
   "settings.backupDrive.connect": "Pripojiť Google Drive",
   "settings.backupDrive.connecting": "Otvára sa Google…",
@@ -691,7 +669,6 @@ export const sk: Record<TranslationKey, string> = {
   "settings.backupDrive.loadBackupsError": "Zálohy z Google Drive sa nepodarilo načítať.",
   "settings.backupDrive.noBackups": "Na vašom Google Drive zatiaľ nie sú žiadne zálohy.",
   "settings.backupDrive.error.notConfigured": "Záloha na Google Drive zatiaľ nie je na tomto serveri nastavená.",
-  "settings.backupDrive.error.plainMode": "Záloha na Google Drive je dostupná iba pre šifrované trezory.",
   "settings.backupDrive.error.reconnect": "Google Drive treba znova pripojiť. Pripojte Google Drive znova.",
   "settings.backupDrive.error.locked": "Najprv odomknite trezor ppipac a potom skúste zálohu znova.",
   "settings.backupDrive.error.notConnected": "Najprv pripojte Google Drive.",
@@ -1039,7 +1016,6 @@ export const sk: Record<TranslationKey, string> = {
   "auth.quickPin": "Quick PIN",
   "auth.registerEncryptedNote": "Encrypted on your server. The password unlocks it.",
   "auth.registerLede": "One password for sign-in and the vault.",
-  "auth.registerPlainNote": "Unencrypted. Anyone with the server files can read it.",
   "auth.savedKeyRejected": "The server did not accept the saved key. Unlock with your password.",
   "auth.serverDidNotAnswer": "Server did not answer.",
   "auth.serverKeyRejected": "The server did not accept that key.",
@@ -1088,7 +1064,6 @@ export const sk: Record<TranslationKey, string> = {
   "backup.server.error.generic": "Something went wrong with the server backup. Try again.",
   "backup.server.error.noPending": "There is no server backup left to move.",
   "backup.server.error.offline": "The server cannot be reached. Check your connection and try again.",
-  "backup.server.error.plainMode": "Google Drive backup is only available for encrypted vaults. This server backup can only be deleted.",
   "backup.server.error.session": "Your session has ended. Sign in again.",
   "backup.server.error.uploadFailed": "The backup could not be uploaded to Google Drive. Nothing was deleted; try again.",
   "backup.server.error.vaultLocked": "Unlock the ppipac vault first, then try again.",
@@ -1498,8 +1473,6 @@ export const sk: Record<TranslationKey, string> = {
   "details.ownWallpaper": "This chat uses its own image.",
   "details.phoneInvalid": "Enter a phone number with the country code.",
   "details.pin": "Pin",
-  "details.plainStorage": "Plain storage",
-  "details.plainWarning": "Anyone who can read the server files can read these messages.",
   "details.remove": "Remove",
   "details.removeMemberBody": "They lose access to this group's new messages. You can add them back later.",
   "details.removeMemberTitle": "Remove {name}?",
@@ -1538,7 +1511,6 @@ export const sk: Record<TranslationKey, string> = {
   "err.loginUnsupported": "This source does not support an interactive login.",
   "err.noServerConfigured": "No server is configured.",
   "err.noSessionToken": "No session token",
-  "err.plainModeUnsupported": "Bridge accounts need encrypted storage. This account is in plain mode.",
   "err.pollClosed": "That poll is closed.",
   "err.requestFailed": "The request failed.",
   "err.sessionEnded": "Your session has ended. Sign in again.",
@@ -2171,8 +2143,6 @@ export const sk: Record<TranslationKey, string> = {
   "settings.account.pinLengthError": "Use 4 to 12 digits.",
   "settings.account.pinMismatch": "The two PINs do not match.",
   "settings.account.pinSaveFailed": "The quick PIN could not be saved.",
-  "settings.account.plainNotice": "Plain mode is a deliberate choice. Moving to encrypted storage is not offered in this build.",
-  "settings.account.plainWarning": "Anyone who can read the server files can read your messages.",
   "settings.account.quickChecking": "Checking this device…",
   "settings.account.quickPasswordEveryLock": "The account password is needed after every lock.",
   "settings.account.quickPin": "Quick PIN",
@@ -2353,7 +2323,6 @@ export const sk: Record<TranslationKey, string> = {
   "status.lockedBody": "Locked. Unlock to read and send messages.",
   "status.locking": "Locking…",
   "status.manageAccounts": "Manage accounts & sources",
-  "status.plainBody": "Messages are stored without encryption. Anyone who can read the server files can read them.",
   "status.signedInAs": "Signed in as {username}",
   "status.sourcesConnected": "{connected} of {total} connected",
   "status.stateConnected": "Connected",
@@ -2375,7 +2344,6 @@ export const sk: Record<TranslationKey, string> = {
   "status.vault": "Vault",
   "status.vaultLocked": "Locked",
   "status.vaultOpen": "Open",
-  "status.vaultPlain": "Plain",
   "status.vaultSegment": "Vault {vault}",
   "status.whatsappConnectedBody": "Messages arrive through your bridge and sync here.",
   "status.whatsappErrorBody": "The bridge reported an error.",
@@ -2468,7 +2436,6 @@ export const sk: Record<TranslationKey, string> = {
   "settings.value.on": "On",
   "settings.value.onDemand": "On demand",
   "settings.value.oneAccount": "1 account",
-  "settings.value.plainStorage": "Plain storage",
   "settings.value.saving": "Saving…",
   "settings.value.schedulerOff": "Scheduler off",
   "settings.value.schedulerOn": "Scheduler on",

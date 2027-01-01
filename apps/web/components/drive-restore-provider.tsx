@@ -57,7 +57,6 @@ export function DriveRestoreProvider({
   const {
     user,
     status: authStatus,
-    storageMode,
     restorePending,
     startRestore,
     settleWithRestore,
@@ -66,8 +65,7 @@ export function DriveRestoreProvider({
   const { pushToast } = useToast();
   const { t } = useI18n();
   const userId =
-    storageMode === "encrypted" &&
-    (authStatus === "unlocked" || authStatus === "locked")
+    authStatus === "unlocked" || authStatus === "locked"
       ? (user?.id ?? null)
       : null;
 

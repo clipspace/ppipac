@@ -84,10 +84,6 @@ export const es: Record<TranslationKey, string> = {
     "Ese nombre de usuario ya está ocupado en este servidor. Inicia sesión en su lugar.",
   "auth.usernameHint":
     "3–64 caracteres. Letras, números, puntos, guiones y guiones bajos.",
-  "auth.encryptedModeNote":
-    "Los mensajes se cifran en reposo. La contraseña de la cuenta desbloquea la bóveda; no hay un PIN aparte.",
-  "auth.plainModeNote":
-    "Esta cuenta guarda mensajes sin cifrar. Cualquiera con acceso a los archivos del servidor puede leerlos.",
   "auth.signInAgainVault": "Inicia sesión de nuevo para cargar tu bóveda.",
   "auth.noVaultInTab":
     "Esta pestaña no tiene una bóveda que desbloquear. Inicia sesión de nuevo.",
@@ -108,6 +104,8 @@ export const es: Record<TranslationKey, string> = {
   "common.hide": "Ocultar",
   "auth.badCredentials": "El usuario o la contraseña no coinciden.",
   "auth.genericError": "Eso no funcionó. Inténtalo de nuevo.",
+  "auth.encryptedRequired":
+    "Encrypted storage is required. This account still uses legacy plain storage; migrate it, then sign in again.",
   "auth.sessionEnded": "Tu sesión terminó. Inicia sesión de nuevo.",
   "auth.vaultLockedNotice":
     "La bóveda está bloqueada. Desbloquéala para leer y enviar mensajes.",
@@ -116,19 +114,7 @@ export const es: Record<TranslationKey, string> = {
   "auth.checkingServer": "Comprobando el servidor…",
   "auth.alreadySetUp":
     "Este servidor ya está configurado. Llevándote a iniciar sesión…",
-  "auth.storageQuestion": "Elige cómo guarda este servidor los mensajes.",
-  "auth.storageExplain":
-    "El modo cifrado protege el contenido guardado. El modo sin cifrar lo guarda sin protección.",
-  "auth.storageEncryptedAtRest": "Cifrado en reposo",
-  "auth.storageEncryptedHint":
-    "La contraseña de la cuenta deriva la clave en este dispositivo. No hay un PIN aparte ni recuperación si la olvidas.",
-  "auth.storagePlainOption": "Sin cifrar",
-  "auth.storagePlainHint":
-    "Cualquiera que pueda leer los archivos del servidor puede leer tus mensajes. Nada está bloqueado.",
-  "auth.storageHeading": "Almacenamiento",
   "auth.encrypted": "Cifrado",
-  "auth.plain": "Sin cifrar",
-
   "nav.conversations": "Conversaciones",
   "nav.sources": "Fuentes",
   "nav.later": "Más tarde",
@@ -274,15 +260,10 @@ export const es: Record<TranslationKey, string> = {
     "Quien robe la bóveda puede probar contraseñas débiles sin conexión. Una contraseña más larga o unas palabras sin relación es más seguro.",
   "settings.noPasswordRecovery":
     "No hay recuperación de contraseña. Perderla supone perder el contenido cifrado.",
-  "settings.plainTitle": "Esta cuenta guarda mensajes sin cifrar.",
-  "settings.plainBody":
-    "Cualquiera que pueda leer los archivos del servidor puede leer tus mensajes y medios. Fue una elección explícita al registrarte; no es un recurso de reserva.",
   "settings.vaultLockedBody":
     "La bóveda está bloqueada. Leer y enviar siguen no disponibles hasta que la desbloquees con tu contraseña.",
   "settings.vaultUnlockedBody":
     "La bóveda está desbloqueada. Bloquear descarta la clave del servidor de inmediato; el contenido pendiente queda ilegible hasta el siguiente desbloqueo.",
-  "settings.vaultPlainBody":
-    "Las cuentas en modo sin cifrar siempre están desbloqueadas. No hay clave de bóveda que descartar.",
   "settings.autoLockNote":
     "Tras estos minutos sin actividad, la bóveda se bloquea en el servidor y en los clientes web, móvil y escritorio. 0 desactiva el bloqueo por inactividad; el botón de bloqueo sigue bloqueando al instante.",
   "settings.legalAndSource": "Legal y código fuente",
@@ -612,8 +593,6 @@ export const es: Record<TranslationKey, string> = {
   "settings.backupDrive.loadError": "No se pudo cargar el estado de la copia de seguridad en Google Drive.",
   "settings.backupDrive.notConfiguredTitle": "La copia de seguridad en Google Drive aún no está configurada en el servidor",
   "settings.backupDrive.notConfiguredBody": "Un administrador debe registrar una aplicación OAuth de Google y configurar GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET y BACKUP_TOKEN_KEY en el servidor antes de que puedas conectar Drive. GOOGLE_REDIRECT_URI es opcional y, de forma predeterminada, apunta a la URL /api/v1/backup/drive/callback del servidor.",
-  "settings.backupDrive.plainTitle": "Las copias de seguridad cifradas necesitan una bóveda cifrada",
-  "settings.backupDrive.plainBody": "Esta cuenta usa almacenamiento sin cifrar, así que la copia de seguridad en Google Drive no está disponible. Las copias de seguridad cifradas requieren una cuenta con una bóveda cifrada.",
   "settings.backupDrive.lockedNote": "Desbloquea la bóveda de ppipac para hacer una copia de seguridad ahora. Las copias de seguridad automáticas también se reanudan tras desbloquearla.",
   "settings.backupDrive.connect": "Conectar Google Drive",
   "settings.backupDrive.connecting": "Abriendo Google…",
@@ -697,7 +676,6 @@ export const es: Record<TranslationKey, string> = {
   "settings.backupDrive.loadBackupsError": "No se pudieron cargar las copias de seguridad de Google Drive.",
   "settings.backupDrive.noBackups": "Todavía no hay copias de seguridad en tu Google Drive.",
   "settings.backupDrive.error.notConfigured": "La copia de seguridad en Google Drive aún no está configurada en este servidor.",
-  "settings.backupDrive.error.plainMode": "La copia de seguridad en Google Drive solo está disponible para bóvedas cifradas.",
   "settings.backupDrive.error.reconnect": "Google Drive necesita volver a conectarse. Vuelve a conectarlo.",
   "settings.backupDrive.error.locked": "Desbloquea primero la bóveda de ppipac y luego vuelve a intentar la copia de seguridad.",
   "settings.backupDrive.error.notConnected": "Conecta Google Drive primero.",
@@ -1045,7 +1023,6 @@ export const es: Record<TranslationKey, string> = {
   "auth.quickPin": "Quick PIN",
   "auth.registerEncryptedNote": "Encrypted on your server. The password unlocks it.",
   "auth.registerLede": "One password for sign-in and the vault.",
-  "auth.registerPlainNote": "Unencrypted. Anyone with the server files can read it.",
   "auth.savedKeyRejected": "The server did not accept the saved key. Unlock with your password.",
   "auth.serverDidNotAnswer": "Server did not answer.",
   "auth.serverKeyRejected": "The server did not accept that key.",
@@ -1094,7 +1071,6 @@ export const es: Record<TranslationKey, string> = {
   "backup.server.error.generic": "Something went wrong with the server backup. Try again.",
   "backup.server.error.noPending": "There is no server backup left to move.",
   "backup.server.error.offline": "The server cannot be reached. Check your connection and try again.",
-  "backup.server.error.plainMode": "Google Drive backup is only available for encrypted vaults. This server backup can only be deleted.",
   "backup.server.error.session": "Your session has ended. Sign in again.",
   "backup.server.error.uploadFailed": "The backup could not be uploaded to Google Drive. Nothing was deleted; try again.",
   "backup.server.error.vaultLocked": "Unlock the ppipac vault first, then try again.",
@@ -1504,8 +1480,6 @@ export const es: Record<TranslationKey, string> = {
   "details.ownWallpaper": "This chat uses its own image.",
   "details.phoneInvalid": "Enter a phone number with the country code.",
   "details.pin": "Pin",
-  "details.plainStorage": "Plain storage",
-  "details.plainWarning": "Anyone who can read the server files can read these messages.",
   "details.remove": "Remove",
   "details.removeMemberBody": "They lose access to this group's new messages. You can add them back later.",
   "details.removeMemberTitle": "Remove {name}?",
@@ -1544,7 +1518,6 @@ export const es: Record<TranslationKey, string> = {
   "err.loginUnsupported": "This source does not support an interactive login.",
   "err.noServerConfigured": "No server is configured.",
   "err.noSessionToken": "No session token",
-  "err.plainModeUnsupported": "Bridge accounts need encrypted storage. This account is in plain mode.",
   "err.pollClosed": "That poll is closed.",
   "err.requestFailed": "The request failed.",
   "err.sessionEnded": "Your session has ended. Sign in again.",
@@ -2177,8 +2150,6 @@ export const es: Record<TranslationKey, string> = {
   "settings.account.pinLengthError": "Use 4 to 12 digits.",
   "settings.account.pinMismatch": "The two PINs do not match.",
   "settings.account.pinSaveFailed": "The quick PIN could not be saved.",
-  "settings.account.plainNotice": "Plain mode is a deliberate choice. Moving to encrypted storage is not offered in this build.",
-  "settings.account.plainWarning": "Anyone who can read the server files can read your messages.",
   "settings.account.quickChecking": "Checking this device…",
   "settings.account.quickPasswordEveryLock": "The account password is needed after every lock.",
   "settings.account.quickPin": "Quick PIN",
@@ -2359,7 +2330,6 @@ export const es: Record<TranslationKey, string> = {
   "status.lockedBody": "Locked. Unlock to read and send messages.",
   "status.locking": "Locking…",
   "status.manageAccounts": "Manage accounts & sources",
-  "status.plainBody": "Messages are stored without encryption. Anyone who can read the server files can read them.",
   "status.signedInAs": "Signed in as {username}",
   "status.sourcesConnected": "{connected} of {total} connected",
   "status.stateConnected": "Connected",
@@ -2381,7 +2351,6 @@ export const es: Record<TranslationKey, string> = {
   "status.vault": "Vault",
   "status.vaultLocked": "Locked",
   "status.vaultOpen": "Open",
-  "status.vaultPlain": "Plain",
   "status.vaultSegment": "Vault {vault}",
   "status.whatsappConnectedBody": "Messages arrive through your bridge and sync here.",
   "status.whatsappErrorBody": "The bridge reported an error.",
@@ -2474,7 +2443,6 @@ export const es: Record<TranslationKey, string> = {
   "settings.value.on": "On",
   "settings.value.onDemand": "On demand",
   "settings.value.oneAccount": "1 account",
-  "settings.value.plainStorage": "Plain storage",
   "settings.value.saving": "Saving…",
   "settings.value.schedulerOff": "Scheduler off",
   "settings.value.schedulerOn": "Scheduler on",

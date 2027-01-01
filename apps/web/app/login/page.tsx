@@ -28,7 +28,7 @@ export default function LoginPage() {
 }
 
 function LoginForm() {
-  const { login } = useAuth();
+  const { login, storageMigrationRequired } = useAuth();
   const { t } = useI18n();
   const { instance } = useInstance();
   const router = useRouter();
@@ -89,6 +89,15 @@ function LoginForm() {
         noValidate
         aria-busy={pending}
       >
+        {storageMigrationRequired ? (
+          <p
+            role="alert"
+            className="yord-notice yord-notice-warn text-meta leading-[18px]"
+          >
+            {t("auth.encryptedRequired")}
+          </p>
+        ) : null}
+
         <Field
           label={t("auth.username")}
           htmlFor="login-username"

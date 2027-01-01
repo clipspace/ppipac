@@ -147,7 +147,7 @@ describe("status parsing", () => {
 
 describe("chat list card", () => {
   const fresh = status({ connected: false, prompt_dismissed: false });
-  const context = { storageMode: "encrypted", dismissedThisSession: false };
+  const context = { dismissedThisSession: false };
 
   it("invites only somebody who never connected", () => {
     expect(shouldShowDriveCard(fresh, context)).toBe(true);
@@ -167,13 +167,10 @@ describe("chat list card", () => {
     }
   });
 
-  it("stays hidden while loading, after Not now, and in plain mode", () => {
+  it("stays hidden while loading and after Not now", () => {
     expect(shouldShowDriveCard(null, context)).toBe(false);
     expect(
       shouldShowDriveCard(fresh, { ...context, dismissedThisSession: true }),
-    ).toBe(false);
-    expect(
-      shouldShowDriveCard(fresh, { ...context, storageMode: "plain" }),
     ).toBe(false);
   });
 

@@ -82,10 +82,6 @@ export const ja: Record<TranslationKey, string> = {
     "そのユーザー名はこのサーバーですでに使われています。代わりにサインインしてください。",
   "auth.usernameHint":
     "3〜64 文字。英字、数字、ピリオド、ハイフン、アンダースコア。",
-  "auth.encryptedModeNote":
-    "メッセージは保存時に暗号化されます。アカウントのパスワードでボルトを解除します。別の PIN はありません。",
-  "auth.plainModeNote":
-    "このアカウントはメッセージを暗号化せずに保存します。サーバーファイルにアクセスできる人は誰でも読めます。",
   "auth.signInAgainVault": "ボルトを取得するにはもう一度サインインしてください。",
   "auth.noVaultInTab": "このタブに解除するボルトがありません。もう一度サインインしてください。",
   "auth.wrongPin": "その PIN ではボルトを解除できませんでした。",
@@ -105,6 +101,8 @@ export const ja: Record<TranslationKey, string> = {
   "common.hide": "非表示",
   "auth.badCredentials": "ユーザー名またはパスワードが一致しませんでした。",
   "auth.genericError": "失敗しました。もう一度試してください。",
+  "auth.encryptedRequired":
+    "Encrypted storage is required. This account still uses legacy plain storage; migrate it, then sign in again.",
   "auth.sessionEnded": "セッションが終了しました。もう一度サインインしてください。",
   "auth.vaultLockedNotice":
     "ボルトはロックされています。メッセージを読んだり送信したりするにはロックを解除してください。",
@@ -113,19 +111,7 @@ export const ja: Record<TranslationKey, string> = {
   "auth.checkingServer": "このサーバーを確認しています…",
   "auth.alreadySetUp":
     "このサーバーはセットアップ済みです。サインインへ移動しています…",
-  "auth.storageQuestion": "このサーバーのメッセージ保存方法を選んでください。",
-  "auth.storageExplain":
-    "暗号化モードは保存内容を保護します。プレーンモードは暗号化せずに保存します。",
-  "auth.storageEncryptedAtRest": "保存時に暗号化",
-  "auth.storageEncryptedHint":
-    "アカウントのパスワードがこのデバイスで鍵を生成します。別の PIN はなく、忘れても復旧できません。",
-  "auth.storagePlainOption": "プレーン（暗号化なし）",
-  "auth.storagePlainHint":
-    "サーバーファイルを読める人は誰でもメッセージを読めます。何もロックされません。",
-  "auth.storageHeading": "ストレージ",
   "auth.encrypted": "暗号化",
-  "auth.plain": "プレーン",
-
   "nav.conversations": "会話",
   "nav.sources": "ソース",
   "nav.later": "後で",
@@ -270,16 +256,10 @@ export const ja: Record<TranslationKey, string> = {
     "ボルトを盗んだ人は、弱いパスワードをオフラインで推測できます。より長いパスワードか、無関係な単語をいくつか組み合わせる方が安全です。",
   "settings.noPasswordRecovery":
     "パスワードの復旧手段はありません。パスワードを失うと暗号化された内容も失われます。",
-  "settings.plainTitle":
-    "このアカウントはメッセージを暗号化せずに保存します。",
-  "settings.plainBody":
-    "サーバーファイルを読める人は誰でも、メッセージとメディアを読めます。これは登録時に明示的に選択されたもので、フォールバックではありません。",
   "settings.vaultLockedBody":
     "ボルトはロックされています。パスワードでロックを解除するまで、読むことと送信は利用できません。",
   "settings.vaultUnlockedBody":
     "ボルトはロック解除されています。ロックするとサーバーの鍵は即座に破棄され、次にロック解除するまで保留中の内容は読めなくなります。",
-  "settings.vaultPlainBody":
-    "プレーンモードのアカウントは常にロック解除されています。破棄すべきボルトの鍵はありません。",
   "settings.autoLockNote":
     "この分数だけ操作がないと、サーバーおよび Web・モバイル・デスクトップのクライアントでボルトがロックされます。0 でアイドルロックを無効にできますが、ロックボタンは即座にロックします。",
   "settings.legalAndSource": "法的情報とソース",
@@ -606,8 +586,6 @@ export const ja: Record<TranslationKey, string> = {
   "settings.backupDrive.loadError": "Google Drive のバックアップ状態を読み込めませんでした。",
   "settings.backupDrive.notConfiguredTitle": "Google Drive バックアップはまだサーバーに設定されていません",
   "settings.backupDrive.notConfiguredBody": "Drive を接続する前に、管理者がサーバーで Google OAuth アプリを登録し、GOOGLE_CLIENT_ID、GOOGLE_CLIENT_SECRET、BACKUP_TOKEN_KEY を設定する必要があります。GOOGLE_REDIRECT_URI は任意で、既定ではサーバーの /api/v1/backup/drive/callback URL が使われます。",
-  "settings.backupDrive.plainTitle": "暗号化バックアップには暗号化されたボルトが必要です",
-  "settings.backupDrive.plainBody": "このアカウントは平文ストレージを使用しているため、Google Drive バックアップは利用できません。暗号化バックアップには暗号化されたボルトを持つアカウントが必要です。",
   "settings.backupDrive.lockedNote": "今すぐバックアップを実行するには、ppipac のボルトのロックを解除してください。自動バックアップもロック解除後に再開されます。",
   "settings.backupDrive.connect": "Google Drive を接続",
   "settings.backupDrive.connecting": "Google を開いています…",
@@ -691,7 +669,6 @@ export const ja: Record<TranslationKey, string> = {
   "settings.backupDrive.loadBackupsError": "Google Drive からバックアップを読み込めませんでした。",
   "settings.backupDrive.noBackups": "Google Drive にまだバックアップがありません。",
   "settings.backupDrive.error.notConfigured": "Google Drive バックアップはまだこのサーバーに設定されていません。",
-  "settings.backupDrive.error.plainMode": "Google Drive バックアップは暗号化されたボルトでのみ利用できます。",
   "settings.backupDrive.error.reconnect": "Google Drive を再接続する必要があります。もう一度 Google Drive を接続してください。",
   "settings.backupDrive.error.locked": "先に ppipac のボルトのロックを解除してから、もう一度バックアップを試してください。",
   "settings.backupDrive.error.notConnected": "先に Google Drive を接続してください。",
@@ -1039,7 +1016,6 @@ export const ja: Record<TranslationKey, string> = {
   "auth.quickPin": "Quick PIN",
   "auth.registerEncryptedNote": "Encrypted on your server. The password unlocks it.",
   "auth.registerLede": "One password for sign-in and the vault.",
-  "auth.registerPlainNote": "Unencrypted. Anyone with the server files can read it.",
   "auth.savedKeyRejected": "The server did not accept the saved key. Unlock with your password.",
   "auth.serverDidNotAnswer": "Server did not answer.",
   "auth.serverKeyRejected": "The server did not accept that key.",
@@ -1088,7 +1064,6 @@ export const ja: Record<TranslationKey, string> = {
   "backup.server.error.generic": "Something went wrong with the server backup. Try again.",
   "backup.server.error.noPending": "There is no server backup left to move.",
   "backup.server.error.offline": "The server cannot be reached. Check your connection and try again.",
-  "backup.server.error.plainMode": "Google Drive backup is only available for encrypted vaults. This server backup can only be deleted.",
   "backup.server.error.session": "Your session has ended. Sign in again.",
   "backup.server.error.uploadFailed": "The backup could not be uploaded to Google Drive. Nothing was deleted; try again.",
   "backup.server.error.vaultLocked": "Unlock the ppipac vault first, then try again.",
@@ -1498,8 +1473,6 @@ export const ja: Record<TranslationKey, string> = {
   "details.ownWallpaper": "This chat uses its own image.",
   "details.phoneInvalid": "Enter a phone number with the country code.",
   "details.pin": "Pin",
-  "details.plainStorage": "Plain storage",
-  "details.plainWarning": "Anyone who can read the server files can read these messages.",
   "details.remove": "Remove",
   "details.removeMemberBody": "They lose access to this group's new messages. You can add them back later.",
   "details.removeMemberTitle": "Remove {name}?",
@@ -1538,7 +1511,6 @@ export const ja: Record<TranslationKey, string> = {
   "err.loginUnsupported": "This source does not support an interactive login.",
   "err.noServerConfigured": "No server is configured.",
   "err.noSessionToken": "No session token",
-  "err.plainModeUnsupported": "Bridge accounts need encrypted storage. This account is in plain mode.",
   "err.pollClosed": "That poll is closed.",
   "err.requestFailed": "The request failed.",
   "err.sessionEnded": "Your session has ended. Sign in again.",
@@ -2171,8 +2143,6 @@ export const ja: Record<TranslationKey, string> = {
   "settings.account.pinLengthError": "Use 4 to 12 digits.",
   "settings.account.pinMismatch": "The two PINs do not match.",
   "settings.account.pinSaveFailed": "The quick PIN could not be saved.",
-  "settings.account.plainNotice": "Plain mode is a deliberate choice. Moving to encrypted storage is not offered in this build.",
-  "settings.account.plainWarning": "Anyone who can read the server files can read your messages.",
   "settings.account.quickChecking": "Checking this device…",
   "settings.account.quickPasswordEveryLock": "The account password is needed after every lock.",
   "settings.account.quickPin": "Quick PIN",
@@ -2353,7 +2323,6 @@ export const ja: Record<TranslationKey, string> = {
   "status.lockedBody": "Locked. Unlock to read and send messages.",
   "status.locking": "Locking…",
   "status.manageAccounts": "Manage accounts & sources",
-  "status.plainBody": "Messages are stored without encryption. Anyone who can read the server files can read them.",
   "status.signedInAs": "Signed in as {username}",
   "status.sourcesConnected": "{connected} of {total} connected",
   "status.stateConnected": "Connected",
@@ -2375,7 +2344,6 @@ export const ja: Record<TranslationKey, string> = {
   "status.vault": "Vault",
   "status.vaultLocked": "Locked",
   "status.vaultOpen": "Open",
-  "status.vaultPlain": "Plain",
   "status.vaultSegment": "Vault {vault}",
   "status.whatsappConnectedBody": "Messages arrive through your bridge and sync here.",
   "status.whatsappErrorBody": "The bridge reported an error.",
@@ -2468,7 +2436,6 @@ export const ja: Record<TranslationKey, string> = {
   "settings.value.on": "On",
   "settings.value.onDemand": "On demand",
   "settings.value.oneAccount": "1 account",
-  "settings.value.plainStorage": "Plain storage",
   "settings.value.saving": "Saving…",
   "settings.value.schedulerOff": "Scheduler off",
   "settings.value.schedulerOn": "Scheduler on",

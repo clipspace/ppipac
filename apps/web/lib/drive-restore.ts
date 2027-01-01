@@ -278,13 +278,7 @@ export function parseRestoreBackups(
 export function isRestoreUnsupported(error: unknown): boolean {
   const record = asRecord(error) ?? (error instanceof Error ? error : null);
   const status = (record as { status?: unknown } | null)?.status;
-  const code = (record as { code?: unknown } | null)?.code;
-  return (
-    status === 404 ||
-    status === 405 ||
-    status === 501 ||
-    code === "plain_mode_unsupported"
-  );
+  return status === 404 || status === 405 || status === 501;
 }
 
 /* --------------------------------------------------- choosing a backup */
@@ -616,6 +610,16 @@ const ERROR_KEYS: Record<string, TranslationKey> = {
 /** What to say when a request of the restore itself failed. */
 export function restoreErrorKey(code: string | null | undefined): TranslationKey {
   const normalized = code?.trim().toLowerCase() ?? "";
+  if (
+    normalized === "plain_mode" ||
+    normalized === "plain_mode_unsupported" ||
+    normalized === "encrypted_required" ||
+    normalized === "encrypted_storage_required" ||
+    normalized === "vault_migration_required" ||
+    normalized === "migration_required"
+  ) {
+    return "auth.encryptedRequired";
+  }
   if (isReconnectCode(normalized)) return "settings.backupDrive.error.reconnect";
   return ERROR_KEYS[normalized] ?? `${K}.failed.other`;
 }

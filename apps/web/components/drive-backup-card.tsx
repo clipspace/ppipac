@@ -28,7 +28,7 @@ const restoreDismissed = new Set<string>();
  * row somebody is about to click.
  */
 export function DriveBackupCard({ empty = false }: { empty?: boolean }) {
-  const { user, storageMode } = useAuth();
+  const { user } = useAuth();
   const { t } = useI18n();
   const { pushToast } = useToast();
   const { supported, restore } = useDriveRestore();
@@ -40,7 +40,7 @@ export function DriveBackupCard({ empty = false }: { empty?: boolean }) {
 
   useEffect(() => {
     setLoadedFor(null);
-    if (!userId || !storageMode || storageMode === "plain") return;
+    if (!userId) return;
     if (statuses.has(userId)) {
       setLoadedFor(userId);
       return;
@@ -57,7 +57,7 @@ export function DriveBackupCard({ empty = false }: { empty?: boolean }) {
         // An invitation is not worth an error; the next visit asks again.
       });
     return () => controller.abort();
-  }, [storageMode, userId]);
+  }, [userId]);
 
   if (!userId || loadedFor !== userId) return null;
   const status = statuses.get(userId);
@@ -70,7 +70,6 @@ export function DriveBackupCard({ empty = false }: { empty?: boolean }) {
   if (
     !offersRestore &&
     !shouldShowDriveCard(status, {
-      storageMode,
       dismissedThisSession: backupDismissed.has(userId),
     })
   ) {

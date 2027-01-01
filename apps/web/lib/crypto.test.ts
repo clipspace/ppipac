@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import type { PlainVault } from "@ppipac/contracts";
 
 import {
   base64ToBytes,
@@ -68,7 +67,7 @@ describe("vault crypto", () => {
   });
 
   it("rejects a plain vault and bad KDF cost", async () => {
-    const plain: PlainVault = { version: 1, mode: "plain" };
+    const plain = { version: 1, mode: "plain" } as never;
     await expect(unlockVault(plain, PIN, USERNAME)).rejects.toMatchObject({
       code: "invalid_vault",
     });

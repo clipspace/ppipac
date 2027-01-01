@@ -42,6 +42,7 @@ import {
 const media = { id: "media-1", kind: "image", mime_type: "image/png" } as MediaRef;
 const data = new Map<string, string>();
 const setItem = vi.fn((key: string, value: string) => void data.set(key, value));
+const TEST_OPTIONS = { key: new Uint8Array(32).fill(4) };
 
 beforeEach(() => {
   data.clear();
@@ -89,16 +90,16 @@ function entry(id: string, at: number, file = false): OutboxEntry {
 
 /** One tab: its own list in memory, wired like the workspace does it. */
 function openTab() {
-  let mine = loadOutboxEntries("me");
+  let mine = loadOutboxEntries("me", TEST_OPTIONS);
   return {
     get entries() {
       return mine;
     },
     commit(next: OutboxEntry[]) {
-      mine = commitOutboxEntries("me", mine, next);
+      mine = commitOutboxEntries("me", mine, next, Date.now(), TEST_OPTIONS);
     },
     sync() {
-      mine = syncOutboxEntries("me", mine);
+      mine = syncOutboxEntries("me", mine, TEST_OPTIONS);
     },
   };
 }
@@ -111,7 +112,7 @@ describe("two tabs over one stored queue", () => {
     a.commit([entry("photo", 1_000, true)]);
     // b has not heard about it when it writes its own message.
     b.commit([entry("text", 2_000)]);
-    expect(ids(loadOutboxEntries("me"))).toEqual(["photo", "text"]);
+    expect(ids(loadOutboxEntries("me", TEST_OPTIONS))).toEqual(["photo", "text"]);
     expect(ids(b.entries)).toEqual(["photo", "text"]);
     // The next chat opened in a still finds the photo.
     expect(ids(openTab().entries)).toEqual(["photo", "text"]);
@@ -127,7 +128,7 @@ describe("two tabs over one stored queue", () => {
     for (const [key, value] of beforeB) data.set(key, value);
     b.sync();
     a.sync();
-    expect(ids(loadOutboxEntries("me"))).toEqual(["one", "two"]);
+    expect(ids(loadOutboxEntries("me", TEST_OPTIONS))).toEqual(["one", "two"]);
     expect(a.entries).toEqual(b.entries);
   });
 
@@ -138,7 +139,7 @@ describe("two tabs over one stored queue", () => {
     a.commit(removeOutboxEntry(a.entries, "photo"));
     // b still has the photo in memory and touches another message.
     b.commit(markOutboxSending(b.entries, "text", 3_000));
-    expect(ids(loadOutboxEntries("me"))).toEqual(["text"]);
+    expect(ids(loadOutboxEntries("me", TEST_OPTIONS))).toEqual(["text"]);
     expect(ids(b.entries)).toEqual(["text"]);
     b.sync();
     expect(findOutboxEntry(b.entries, "photo")).toBeNull();
@@ -289,8 +290,8 @@ describe("leaving", () => {
     const [a, b] = [openTab(), openTab()];
     a.commit([entry("photo", 1_000, true)]);
     b.sync();
-    await saveOutboxMedia("me", "photo", new Blob(["abc"]));
-    await saveOutboxMedia("someone", "photo", new Blob(["abc"]));
+    await saveOutboxMedia("me", "photo", new Blob(["abc"]), TEST_OPTIONS);
+    await saveOutboxMedia("someone", "photo", new Blob(["abc"]), TEST_OPTIONS);
     // What the sign-out dialog warns about, whichever tab wrote it.
     expect(unsentMessageCount("me")).toBe(1);
     expect(unsentMessageCount("someone")).toBe(0);
@@ -298,8 +299,10 @@ describe("leaving", () => {
     b.sync();
     expect(b.entries).toEqual([]);
     expect(unsentMessageCount("me")).toBe(0);
-    expect(await loadOutboxMedia("me", "photo")).toBeNull();
-    expect(await loadOutboxMedia("someone", "photo")).not.toBeNull();
+    expect(await loadOutboxMedia("me", "photo", TEST_OPTIONS)).toBeNull();
+    expect(
+      await loadOutboxMedia("someone", "photo", TEST_OPTIONS),
+    ).not.toBeNull();
   });
 
   it("an upload finished after signing out leads to nothing", async () => {

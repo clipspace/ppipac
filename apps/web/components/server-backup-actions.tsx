@@ -31,7 +31,7 @@ import {
  */
 export function ServerBackupActions() {
   const { t } = useI18n();
-  const { storageMode, lock } = useAuth();
+  const { lock } = useAuth();
   const router = useRouter();
   const {
     status,
@@ -51,9 +51,8 @@ export function ServerBackupActions() {
 
   if (!status?.pending) return null;
 
-  const plainMode = storageMode === "plain";
-  const blockReason = serverBackupMoveBlockReason(status, { plainMode });
-  const mode = serverBackupMoveMode(status, { plainMode });
+  const blockReason = serverBackupMoveBlockReason(status);
+  const mode = serverBackupMoveMode(status);
   const errorKey = actionErrorKey ?? loadErrorKey;
   const summary = {
     files: status.files.length,

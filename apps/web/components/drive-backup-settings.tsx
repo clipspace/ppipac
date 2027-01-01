@@ -112,7 +112,7 @@ export function DriveBackupSettings() {
 }
 
 function DriveBackupAccountSettings() {
-  const { storageMode, locked } = useAuth();
+  const { locked } = useAuth();
   const { t, locale: appLocale } = useI18n();
   const locale = driveIntlLocale(appLocale);
   const { pushToast } = useToast();
@@ -120,7 +120,6 @@ function DriveBackupAccountSettings() {
   const [status, setStatus] = useState<DriveStatus | null>(null);
   const [loadState, setLoadState] = useState<LoadState>("loading");
   const [loadErrorKey, setLoadErrorKey] = useState<TranslationKey | null>(null);
-  const [plainBlocked, setPlainBlocked] = useState(false);
 
   const [connectBusy, setConnectBusy] = useState(false);
   const [disconnectOpen, setDisconnectOpen] = useState(false);
@@ -157,13 +156,6 @@ function DriveBackupAccountSettings() {
 
   const loadStatus = useCallback(
     async (signal?: AbortSignal, options?: { silent?: boolean }) => {
-      if (storageMode === "plain") {
-        setPlainBlocked(true);
-        setStatus(null);
-        setLoadErrorKey(null);
-        setLoadState("ready");
-        return;
-      }
       const gate = gateRef.current;
       const ticket = gate.startPoll();
       if (!ticket) return;
@@ -172,25 +164,17 @@ function DriveBackupAccountSettings() {
         const next = await api.driveBackupStatus(signal);
         if (!gate.finishPoll(ticket) || signal?.aborted) return;
         setStatus(next);
-        setPlainBlocked(false);
         setLoadErrorKey(null);
         setLoadState("ready");
       } catch (cause) {
         if (!gate.finishPoll(ticket) || signal?.aborted) return;
-        if (isApiError(cause) && cause.code === "plain_mode_unsupported") {
-          setPlainBlocked(true);
-          setStatus(null);
-          setLoadErrorKey(null);
-          setLoadState("ready");
-          return;
-        }
         if (!options?.silent) {
           setLoadErrorKey(driveErrorKeyFor(cause));
           setLoadState("error");
         }
       }
     },
-    [storageMode],
+    [],
   );
 
   const clearList = useCallback(() => {
@@ -215,12 +199,6 @@ function DriveBackupAccountSettings() {
       setListState("ready");
     } catch (cause) {
       if (cause instanceof DOMException && cause.name === "AbortError") return;
-      if (isApiError(cause) && cause.code === "plain_mode_unsupported") {
-        setPlainBlocked(true);
-        setStatus(null);
-        setListState("idle");
-        return;
-      }
       setListErrorKey(driveErrorKeyFor(cause));
       setListState("error");
     } finally {
@@ -234,32 +212,30 @@ function DriveBackupAccountSettings() {
     const controller = new AbortController();
     const gate = gateRef.current;
     gate.open();
-    if (storageMode !== "plain") {
-      if (takeRestoreWanted()) setRestoreOffer("wanted");
-      const outcome = parseDriveCallbackQuery(window.location.search);
-      if (outcome) {
-        window.history.replaceState(
-          null,
-          "",
-          cleanDriveCallbackUrl(
-            window.location.pathname,
-            window.location.search,
-            window.location.hash,
-          ),
-        );
-        const toast = driveCallbackToast(outcome);
-        pushToast({
-          message: tRef.current(toast.key),
-          tone: toast.tone,
-          duration: toast.tone === "error" ? 7000 : 5000,
-        });
-        // The first files are queued moments after connecting.
-        if (outcome.reason === "other_google_account") setOtherAccount(true);
-        if (outcome.result === "connected") {
-          setSettling(true);
-          setRestoreOffer((offer) => offer ?? "connected");
-          notifyServerBackupRefresh();
-        }
+    if (takeRestoreWanted()) setRestoreOffer("wanted");
+    const outcome = parseDriveCallbackQuery(window.location.search);
+    if (outcome) {
+      window.history.replaceState(
+        null,
+        "",
+        cleanDriveCallbackUrl(
+          window.location.pathname,
+          window.location.search,
+          window.location.hash,
+        ),
+      );
+      const toast = driveCallbackToast(outcome);
+      pushToast({
+        message: tRef.current(toast.key),
+        tone: toast.tone,
+        duration: toast.tone === "error" ? 7000 : 5000,
+      });
+      // The first files are queued moments after connecting.
+      if (outcome.reason === "other_google_account") setOtherAccount(true);
+      if (outcome.result === "connected") {
+        setSettling(true);
+        setRestoreOffer((offer) => offer ?? "connected");
+        notifyServerBackupRefresh();
       }
     }
     void loadStatus(controller.signal);
@@ -270,7 +246,7 @@ function DriveBackupAccountSettings() {
       runAbortRef.current?.abort();
       listAbortRef.current?.abort();
     };
-  }, [loadStatus, pushToast, storageMode]);
+  }, [loadStatus, pushToast]);
 
   // Keep the retention draft in sync with the server unless the user is editing.
   useEffect(() => {
@@ -340,11 +316,6 @@ function DriveBackupAccountSettings() {
       }
       window.location.href = auth_url;
     } catch (cause) {
-      if (isApiError(cause) && cause.code === "plain_mode_unsupported") {
-        setPlainBlocked(true);
-        setStatus(null);
-        setLoadState("ready");
-      }
       pushToast({
         message: t(driveErrorKeyFor(cause)),
         tone: "error",
@@ -473,11 +444,6 @@ function DriveBackupAccountSettings() {
       }
     } catch (cause) {
       if (gate.finishAction(action)) setStatus(previous);
-      if (isApiError(cause) && cause.code === "plain_mode_unsupported") {
-        setPlainBlocked(true);
-        setStatus(null);
-        setLoadState("ready");
-      }
       pushToast({
         message:
           offloadErrorText(cause, appLocale, t) ?? t(driveErrorKeyFor(cause)),
@@ -548,7 +514,6 @@ function DriveBackupAccountSettings() {
       const next = await api.driveBackupDisconnect(removeFiles, discard);
       if (gate.finishAction(action)) {
         setStatus(next);
-        setPlainBlocked(false);
         setLoadState("ready");
         clearList();
         setOffloadPending(null);
@@ -568,11 +533,6 @@ function DriveBackupAccountSettings() {
       if (pending) {
         setOffloadPending({ ...pending, removeFiles });
         return;
-      }
-      if (isApiError(cause) && cause.code === "plain_mode_unsupported") {
-        setPlainBlocked(true);
-        setStatus(null);
-        setLoadState("ready");
       }
       pushToast({
         message: t(driveErrorKeyFor(cause)),
@@ -618,7 +578,6 @@ function DriveBackupAccountSettings() {
   const retentionErrorId = useId();
   const listId = useId();
 
-  const isPlain = storageMode === "plain" || plainBlocked;
   const now = new Date();
   const lastBackupText = status?.last_backup_at
     ? (formatDriveBackupTime(status.last_backup_at, now, locale) ??
@@ -636,7 +595,7 @@ function DriveBackupAccountSettings() {
   return (
     <div
       className="mt-1 space-y-4"
-      data-drive-state={isPlain ? "off" : phase}
+      data-drive-state={phase}
     >
       <p className="yord-body text-moss">
         {t("settings.backupDrive.lede")}
@@ -674,19 +633,7 @@ function DriveBackupAccountSettings() {
         </div>
       ) : null}
 
-      {isPlain ? (
-        <div className="yord-notice yord-notice-warn flex items-start gap-3">
-          <AlertIcon className="mt-0.5 h-4 w-4 shrink-0 text-signal" />
-          <div className="min-w-0 space-y-1">
-            <p className="yord-label text-ink">
-              {t("settings.backupDrive.plainTitle")}
-            </p>
-            <p className="yord-meta text-ink">
-              {t("settings.backupDrive.plainBody")}
-            </p>
-          </div>
-        </div>
-      ) : loadState === "loading" ? (
+      {loadState === "loading" ? (
         <div
           className="yord-card space-y-3"
           aria-busy="true"
@@ -1192,7 +1139,7 @@ function DriveBackupAccountSettings() {
         </div>
       ) : null}
 
-      {!isPlain && status?.configured && !status.disconnecting ? (
+      {status?.configured && !status.disconnecting ? (
         <DriveRestoreSection
           connected={status.connected}
           locked={locked}

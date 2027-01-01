@@ -2,10 +2,8 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import type { StorageMode } from "@ppipac/contracts";
 
 import { AuthShell } from "@/components/auth/auth-shell";
-import { StorageModeFieldset } from "@/components/auth/storage-mode-fieldset";
 import { LoadingScreen } from "@/components/loading-screen";
 import { useInstance } from "@/components/instance-provider";
 import { useAuth } from "@/components/providers";
@@ -126,7 +124,6 @@ function SetupForm({
   const [password, setPassword] = useState("");
   const [passwordConfirm, setPasswordConfirm] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [mode, setMode] = useState<StorageMode>("encrypted");
   const [pending, setPending] = useState(false);
   const [fieldError, setFieldError] = useState<{
     field: SetupField;
@@ -151,7 +148,6 @@ function SetupForm({
     () => [
       { step: 1, label: t("auth.serverSection") },
       { step: 2, label: t("auth.ownerAccount") },
-      { step: 3, label: t("auth.storageHeading") },
     ],
     [t],
   );
@@ -171,7 +167,6 @@ function SetupForm({
       username,
       password,
       passwordConfirm,
-      mode,
     });
     if (problem) {
       setError(null);
@@ -194,7 +189,6 @@ function SetupForm({
         maxUsers: limit.value,
         username: username.trim(),
         password,
-        mode,
       });
 
       onInstance({
@@ -447,22 +441,6 @@ function SetupForm({
           </Field>
         </section>
 
-        <StorageModeFieldset
-          mode={mode}
-          onChange={setMode}
-          name="setup-storage-mode"
-        />
-
-        {mode === "encrypted" ? (
-          <p className="yord-notice yord-notice-signal text-meta leading-[18px]">
-            {t("auth.encryptedModeNote")}
-          </p>
-        ) : (
-          <p className="yord-notice yord-notice-warn text-meta leading-[18px]">
-            {t("auth.plainModeNote")}
-          </p>
-        )}
-
         {error ? (
           <p
             id="setup-error"
@@ -490,11 +468,7 @@ function SetupForm({
           }
           aria-busy={pending}
         >
-          {pending
-            ? mode === "encrypted"
-              ? t("auth.creatingOwner")
-              : t("auth.creatingOwnerAccount")
-            : t("auth.finishSetup")}
+          {pending ? t("auth.creatingOwner") : t("auth.finishSetup")}
         </Button>
 
         <p className="yord-micro">{t("auth.finishSetupHint")}</p>

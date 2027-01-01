@@ -148,9 +148,7 @@ function UnlockForm() {
                 {user?.username ?? t("auth.unlock")}
               </p>
               <p className="yord-micro text-moss">
-                {user?.storage_mode === "encrypted"
-                  ? t("auth.encrypted")
-                  : t("auth.plain")}
+                {t("auth.encrypted")}
               </p>
             </div>
             <button

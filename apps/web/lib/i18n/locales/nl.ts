@@ -82,10 +82,6 @@ export const nl: Record<TranslationKey, string> = {
     "Die gebruikersnaam is al in gebruik op deze server. Meld je in plaats daarvan aan.",
   "auth.usernameHint":
     "3–64 tekens. Letters, cijfers, punten, streepjes en liggende streepjes.",
-  "auth.encryptedModeNote":
-    "Berichten worden versleuteld opgeslagen. Je accountwachtwoord ontgrendelt de kluis; er is geen aparte pincode.",
-  "auth.plainModeNote":
-    "Dit account slaat berichten op zonder versleuteling. Iedereen met toegang tot de serverbestanden kan ze lezen.",
   "auth.signInAgainVault": "Meld je opnieuw aan om je kluis op te halen.",
   "auth.noVaultInTab": "Dit tabblad heeft geen kluis om te ontgrendelen. Meld je opnieuw aan.",
   "auth.wrongPin": "Die pincode heeft de kluis niet ontgrendeld.",
@@ -105,6 +101,8 @@ export const nl: Record<TranslationKey, string> = {
   "common.hide": "Verbergen",
   "auth.badCredentials": "De gebruikersnaam of het wachtwoord kwam niet overeen.",
   "auth.genericError": "Dat is niet gelukt. Probeer het opnieuw.",
+  "auth.encryptedRequired":
+    "Encrypted storage is required. This account still uses legacy plain storage; migrate it, then sign in again.",
   "auth.sessionEnded": "Je sessie is beëindigd. Meld je opnieuw aan.",
   "auth.vaultLockedNotice":
     "De kluis is vergrendeld. Ontgrendel om berichten te lezen en te verzenden.",
@@ -113,19 +111,7 @@ export const nl: Record<TranslationKey, string> = {
   "auth.checkingServer": "Deze server controleren…",
   "auth.alreadySetUp":
     "Deze server is al ingesteld. Je wordt naar aanmelden gebracht…",
-  "auth.storageQuestion": "Kies hoe deze server berichten opslaat.",
-  "auth.storageExplain":
-    "De versleutelde modus beschermt opgeslagen inhoud. De gewone modus slaat deze onversleuteld op.",
-  "auth.storageEncryptedAtRest": "Versleuteld opgeslagen",
-  "auth.storageEncryptedHint":
-    "Je accountwachtwoord leidt de sleutel op dit apparaat af. Er is geen aparte pincode en geen herstel als je die vergeet.",
-  "auth.storagePlainOption": "Gewoon, onversleuteld",
-  "auth.storagePlainHint":
-    "Iedereen die de serverbestanden kan lezen, kan je berichten lezen. Niets is vergrendeld.",
-  "auth.storageHeading": "Opslag",
   "auth.encrypted": "Versleuteld",
-  "auth.plain": "Gewoon",
-
   "nav.conversations": "Gesprekken",
   "nav.sources": "Bronnen",
   "nav.later": "Later",
@@ -270,16 +256,10 @@ export const nl: Record<TranslationKey, string> = {
     "Iedereen die de kluis steelt, kan offline een zwak wachtwoord raden. Een langer wachtwoord of een paar losse woorden is veiliger.",
   "settings.noPasswordRecovery":
     "Er is geen wachtwoordherstel. Wie het wachtwoord verliest, verliest de versleutelde inhoud.",
-  "settings.plainTitle":
-    "Dit account slaat berichten op zonder versleuteling.",
-  "settings.plainBody":
-    "Iedereen die de serverbestanden kan lezen, kan je berichten en media lezen. Dit was een expliciete keuze bij registratie; het is geen terugvaloptie.",
   "settings.vaultLockedBody":
     "De kluis is vergrendeld. Lezen en verzenden blijven onbeschikbaar tot je ontgrendelt met je wachtwoord.",
   "settings.vaultUnlockedBody":
     "De kluis is ontgrendeld. Vergrendelen verwijdert de sleutel van de server onmiddellijk; in behandeling zijnde inhoud wordt onleesbaar tot de volgende ontgrendeling.",
-  "settings.vaultPlainBody":
-    "Accounts in de gewone modus zijn altijd ontgrendeld. Er is geen kluissleutel om te verwijderen.",
   "settings.autoLockNote":
     "Na zoveel minuten zonder activiteit wordt de kluis vergrendeld op de server en in de web-, mobiele en desktopclients. 0 schakelt de inactiviteitsvergrendeling uit; de vergrendelknop vergrendelt nog steeds onmiddellijk.",
   "settings.legalAndSource": "Juridisch en bron",
@@ -606,8 +586,6 @@ export const nl: Record<TranslationKey, string> = {
   "settings.backupDrive.loadError": "De status van de Google Drive-back-up kon niet worden geladen.",
   "settings.backupDrive.notConfiguredTitle": "De Google Drive-back-up is nog niet ingesteld op de server",
   "settings.backupDrive.notConfiguredBody": "Een beheerder moet een Google OAuth-app registreren en GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET en BACKUP_TOKEN_KEY op de server instellen voordat je Drive kunt verbinden. GOOGLE_REDIRECT_URI is optioneel en verwijst standaard naar de URL /api/v1/backup/drive/callback van de server.",
-  "settings.backupDrive.plainTitle": "Versleutelde back-ups vereisen een versleutelde kluis",
-  "settings.backupDrive.plainBody": "Dit account gebruikt onversleutelde opslag, dus de Google Drive-back-up is niet beschikbaar. Versleutelde back-ups vereisen een account met een versleutelde kluis.",
   "settings.backupDrive.lockedNote": "Ontgrendel de ppipac-kluis om nu een back-up te maken. Automatische back-ups hervatten ook na het ontgrendelen.",
   "settings.backupDrive.connect": "Google Drive verbinden",
   "settings.backupDrive.connecting": "Google wordt geopend…",
@@ -691,7 +669,6 @@ export const nl: Record<TranslationKey, string> = {
   "settings.backupDrive.loadBackupsError": "Back-ups konden niet van Google Drive worden geladen.",
   "settings.backupDrive.noBackups": "Nog geen back-ups in je Google Drive.",
   "settings.backupDrive.error.notConfigured": "De Google Drive-back-up is op deze server nog niet ingesteld.",
-  "settings.backupDrive.error.plainMode": "De Google Drive-back-up is alleen beschikbaar voor versleutelde kluizen.",
   "settings.backupDrive.error.reconnect": "Google Drive moet opnieuw worden verbonden. Verbind Google Drive opnieuw.",
   "settings.backupDrive.error.locked": "Ontgrendel eerst de ppipac-kluis en probeer de back-up dan opnieuw.",
   "settings.backupDrive.error.notConnected": "Verbind eerst Google Drive.",
@@ -1039,7 +1016,6 @@ export const nl: Record<TranslationKey, string> = {
   "auth.quickPin": "Quick PIN",
   "auth.registerEncryptedNote": "Encrypted on your server. The password unlocks it.",
   "auth.registerLede": "One password for sign-in and the vault.",
-  "auth.registerPlainNote": "Unencrypted. Anyone with the server files can read it.",
   "auth.savedKeyRejected": "The server did not accept the saved key. Unlock with your password.",
   "auth.serverDidNotAnswer": "Server did not answer.",
   "auth.serverKeyRejected": "The server did not accept that key.",
@@ -1088,7 +1064,6 @@ export const nl: Record<TranslationKey, string> = {
   "backup.server.error.generic": "Something went wrong with the server backup. Try again.",
   "backup.server.error.noPending": "There is no server backup left to move.",
   "backup.server.error.offline": "The server cannot be reached. Check your connection and try again.",
-  "backup.server.error.plainMode": "Google Drive backup is only available for encrypted vaults. This server backup can only be deleted.",
   "backup.server.error.session": "Your session has ended. Sign in again.",
   "backup.server.error.uploadFailed": "The backup could not be uploaded to Google Drive. Nothing was deleted; try again.",
   "backup.server.error.vaultLocked": "Unlock the ppipac vault first, then try again.",
@@ -1498,8 +1473,6 @@ export const nl: Record<TranslationKey, string> = {
   "details.ownWallpaper": "This chat uses its own image.",
   "details.phoneInvalid": "Enter a phone number with the country code.",
   "details.pin": "Pin",
-  "details.plainStorage": "Plain storage",
-  "details.plainWarning": "Anyone who can read the server files can read these messages.",
   "details.remove": "Remove",
   "details.removeMemberBody": "They lose access to this group's new messages. You can add them back later.",
   "details.removeMemberTitle": "Remove {name}?",
@@ -1538,7 +1511,6 @@ export const nl: Record<TranslationKey, string> = {
   "err.loginUnsupported": "This source does not support an interactive login.",
   "err.noServerConfigured": "No server is configured.",
   "err.noSessionToken": "No session token",
-  "err.plainModeUnsupported": "Bridge accounts need encrypted storage. This account is in plain mode.",
   "err.pollClosed": "That poll is closed.",
   "err.requestFailed": "The request failed.",
   "err.sessionEnded": "Your session has ended. Sign in again.",
@@ -2171,8 +2143,6 @@ export const nl: Record<TranslationKey, string> = {
   "settings.account.pinLengthError": "Use 4 to 12 digits.",
   "settings.account.pinMismatch": "The two PINs do not match.",
   "settings.account.pinSaveFailed": "The quick PIN could not be saved.",
-  "settings.account.plainNotice": "Plain mode is a deliberate choice. Moving to encrypted storage is not offered in this build.",
-  "settings.account.plainWarning": "Anyone who can read the server files can read your messages.",
   "settings.account.quickChecking": "Checking this device…",
   "settings.account.quickPasswordEveryLock": "The account password is needed after every lock.",
   "settings.account.quickPin": "Quick PIN",
@@ -2353,7 +2323,6 @@ export const nl: Record<TranslationKey, string> = {
   "status.lockedBody": "Locked. Unlock to read and send messages.",
   "status.locking": "Locking…",
   "status.manageAccounts": "Manage accounts & sources",
-  "status.plainBody": "Messages are stored without encryption. Anyone who can read the server files can read them.",
   "status.signedInAs": "Signed in as {username}",
   "status.sourcesConnected": "{connected} of {total} connected",
   "status.stateConnected": "Connected",
@@ -2375,7 +2344,6 @@ export const nl: Record<TranslationKey, string> = {
   "status.vault": "Vault",
   "status.vaultLocked": "Locked",
   "status.vaultOpen": "Open",
-  "status.vaultPlain": "Plain",
   "status.vaultSegment": "Vault {vault}",
   "status.whatsappConnectedBody": "Messages arrive through your bridge and sync here.",
   "status.whatsappErrorBody": "The bridge reported an error.",
@@ -2468,7 +2436,6 @@ export const nl: Record<TranslationKey, string> = {
   "settings.value.on": "On",
   "settings.value.onDemand": "On demand",
   "settings.value.oneAccount": "1 account",
-  "settings.value.plainStorage": "Plain storage",
   "settings.value.saving": "Saving…",
   "settings.value.schedulerOff": "Scheduler off",
   "settings.value.schedulerOn": "Scheduler on",

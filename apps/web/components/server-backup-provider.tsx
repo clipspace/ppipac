@@ -85,7 +85,7 @@ function ServerBackupAccountProvider({
 }: {
   children: React.ReactNode;
 }) {
-  const { status: authStatus, storageMode, user } = useAuth();
+  const { status: authStatus, user } = useAuth();
   const { pushToast } = useToast();
   const { t } = useI18n();
 
@@ -172,8 +172,7 @@ function ServerBackupAccountProvider({
       setActionErrorKey(driveErrorKeyFor(cause));
       if (
         isApiError(cause) &&
-        (cause.code === "plain_mode_unsupported" ||
-          cause.code === "drive_not_configured")
+        cause.code === "drive_not_configured"
       ) {
         void loadStatus({ silent: true });
       }
@@ -186,16 +185,13 @@ function ServerBackupAccountProvider({
   const moveBackup = useCallback(async (): Promise<boolean> => {
     if (busyRef.current) return false;
     const current = statusRef.current;
-    const plainMode = storageMode === "plain";
-    const mode = serverBackupMoveMode(current, { plainMode });
+    const mode = serverBackupMoveMode(current);
     if (mode === "connect") {
       await connectDrive();
       return false;
     }
     if (mode === "blocked") {
-      setActionErrorKey(
-        serverBackupMoveBlockReason(current, { plainMode }),
-      );
+      setActionErrorKey(serverBackupMoveBlockReason(current));
       return false;
     }
     busyRef.current = true;
@@ -236,7 +232,6 @@ function ServerBackupAccountProvider({
       if (
         outcome.code === "drive_not_connected" ||
         outcome.code === "drive_not_configured" ||
-        outcome.code === "plain_mode_unsupported" ||
         outcome.code === "vault_locked"
       ) {
         void loadStatus({ silent: true });
@@ -252,7 +247,7 @@ function ServerBackupAccountProvider({
       busyRef.current = false;
       setMoveBusy(false);
     }
-  }, [connectDrive, loadStatus, markResolved, pushToast, storageMode, t]);
+  }, [connectDrive, loadStatus, markResolved, pushToast, t]);
 
   const deleteBackup = useCallback(async (): Promise<boolean> => {
     if (busyRef.current) return false;
@@ -364,11 +359,7 @@ function ServerBackupAccountProvider({
       autoSignatureRef.current = null;
       return;
     }
-    if (
-      !shouldAutoMoveServerBackup(status, {
-        plainMode: storageMode === "plain",
-      })
-    ) {
+    if (!shouldAutoMoveServerBackup(status)) {
       autoSignatureRef.current = null;
       return;
     }
@@ -379,7 +370,7 @@ function ServerBackupAccountProvider({
     forceAutoMoveRef.current = false;
     autoSignatureRef.current = signature;
     void moveBackup();
-  }, [authStatus, moveBackup, status, storageMode]);
+  }, [authStatus, moveBackup, status]);
 
   const value = useMemo<ServerBackupContextValue>(
     () => ({

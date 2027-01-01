@@ -82,10 +82,6 @@ export const vi: Record<TranslationKey, string> = {
     "Tên người dùng đó đã được sử dụng trên máy chủ này. Hãy đăng nhập thay thế.",
   "auth.usernameHint":
     "3–64 ký tự. Gồm chữ cái, số, dấu chấm, dấu gạch nối và dấu gạch dưới.",
-  "auth.encryptedModeNote":
-    "Tin nhắn được mã hóa khi lưu trữ. Mật khẩu tài khoản mở khóa két; không có mã PIN riêng.",
-  "auth.plainModeNote":
-    "Tài khoản này lưu tin nhắn không mã hóa. Bất kỳ ai truy cập được các tệp trên máy chủ đều có thể đọc chúng.",
   "auth.signInAgainVault": "Hãy đăng nhập lại để tải két của bạn.",
   "auth.noVaultInTab": "Thẻ này không có két để mở khóa. Hãy đăng nhập lại.",
   "auth.wrongPin": "Mã PIN đó không mở được két.",
@@ -105,6 +101,8 @@ export const vi: Record<TranslationKey, string> = {
   "common.hide": "Ẩn",
   "auth.badCredentials": "Tên người dùng hoặc mật khẩu không đúng.",
   "auth.genericError": "Không thành công. Hãy thử lại.",
+  "auth.encryptedRequired":
+    "Encrypted storage is required. This account still uses legacy plain storage; migrate it, then sign in again.",
   "auth.sessionEnded": "Phiên của bạn đã kết thúc. Hãy đăng nhập lại.",
   "auth.vaultLockedNotice":
     "Két đang khóa. Hãy mở khóa để đọc và gửi tin nhắn.",
@@ -113,19 +111,7 @@ export const vi: Record<TranslationKey, string> = {
   "auth.checkingServer": "Đang kiểm tra máy chủ này…",
   "auth.alreadySetUp":
     "Máy chủ này đã được thiết lập. Đang chuyển đến trang đăng nhập…",
-  "auth.storageQuestion": "Chọn cách máy chủ này lưu trữ tin nhắn.",
-  "auth.storageExplain":
-    "Chế độ mã hóa bảo vệ nội dung đã lưu. Chế độ thường lưu không mã hóa.",
-  "auth.storageEncryptedAtRest": "Mã hóa khi lưu trữ",
-  "auth.storageEncryptedHint":
-    "Mật khẩu tài khoản của bạn tạo khóa trên thiết bị này. Không có mã PIN riêng và không thể khôi phục nếu bạn quên mật khẩu.",
-  "auth.storagePlainOption": "Thường, không mã hóa",
-  "auth.storagePlainHint":
-    "Bất kỳ ai đọc được tệp trên máy chủ đều có thể đọc tin nhắn của bạn. Không có gì được khóa.",
-  "auth.storageHeading": "Lưu trữ",
   "auth.encrypted": "Mã hóa",
-  "auth.plain": "Thường",
-
   "nav.conversations": "Cuộc trò chuyện",
   "nav.sources": "Nguồn",
   "nav.later": "Để sau",
@@ -270,16 +256,10 @@ export const vi: Record<TranslationKey, string> = {
     "Người lấy được két có thể đoán mật khẩu yếu ngoại tuyến. Mật khẩu dài hơn hoặc vài từ không liên quan sẽ an toàn hơn.",
   "settings.noPasswordRecovery":
     "Không có khôi phục mật khẩu. Mất mật khẩu đồng nghĩa mất nội dung đã mã hóa.",
-  "settings.plainTitle":
-    "Tài khoản này lưu tin nhắn không mã hóa.",
-  "settings.plainBody":
-    "Bất kỳ ai đọc được tệp trên máy chủ đều có thể đọc tin nhắn và phương tiện của bạn. Đây là lựa chọn rõ ràng khi đăng ký; không phải phương án dự phòng.",
   "settings.vaultLockedBody":
     "Két đang khóa. Không thể đọc và gửi cho đến khi bạn mở khóa bằng mật khẩu.",
   "settings.vaultUnlockedBody":
     "Két đang mở khóa. Khóa két sẽ xóa khóa của máy chủ khỏi bộ nhớ ngay lập tức; nội dung đang chờ sẽ không đọc được cho đến lần mở khóa tiếp theo.",
-  "settings.vaultPlainBody":
-    "Tài khoản chế độ thường luôn ở trạng thái mở khóa. Không có khóa két nào cần xóa.",
   "settings.autoLockNote":
     "Sau số phút này không có hoạt động, két sẽ khóa trên máy chủ và trong ứng dụng web, di động và máy tính để bàn. 0 tắt khóa khi không hoạt động; nút khóa vẫn khóa ngay lập tức.",
   "settings.legalAndSource": "Pháp lý và mã nguồn",
@@ -606,8 +586,6 @@ export const vi: Record<TranslationKey, string> = {
   "settings.backupDrive.loadError": "Không thể tải trạng thái sao lưu Google Drive.",
   "settings.backupDrive.notConfiguredTitle": "Sao lưu Google Drive chưa được cấu hình trên máy chủ",
   "settings.backupDrive.notConfiguredBody": "Quản trị viên phải đăng ký ứng dụng Google OAuth và đặt GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET và BACKUP_TOKEN_KEY trên máy chủ trước khi bạn có thể kết nối Drive. GOOGLE_REDIRECT_URI là tùy chọn và mặc định trỏ đến URL /api/v1/backup/drive/callback của máy chủ.",
-  "settings.backupDrive.plainTitle": "Bản sao lưu mã hóa cần két mã hóa",
-  "settings.backupDrive.plainBody": "Tài khoản này dùng lưu trữ thường nên sao lưu Google Drive không khả dụng. Bản sao lưu mã hóa yêu cầu tài khoản có két mã hóa.",
   "settings.backupDrive.lockedNote": "Mở khóa két ppipac để chạy sao lưu ngay. Sao lưu tự động cũng tiếp tục sau khi mở khóa.",
   "settings.backupDrive.connect": "Kết nối Google Drive",
   "settings.backupDrive.connecting": "Đang mở Google…",
@@ -691,7 +669,6 @@ export const vi: Record<TranslationKey, string> = {
   "settings.backupDrive.loadBackupsError": "Không thể tải bản sao lưu từ Google Drive.",
   "settings.backupDrive.noBackups": "Chưa có bản sao lưu nào trên Google Drive của bạn.",
   "settings.backupDrive.error.notConfigured": "Sao lưu Google Drive chưa được cấu hình trên máy chủ này.",
-  "settings.backupDrive.error.plainMode": "Sao lưu Google Drive chỉ khả dụng cho két mã hóa.",
   "settings.backupDrive.error.reconnect": "Google Drive cần được kết nối lại. Hãy kết nối lại Google Drive.",
   "settings.backupDrive.error.locked": "Hãy mở khóa két ppipac trước rồi thử sao lưu lại.",
   "settings.backupDrive.error.notConnected": "Hãy kết nối Google Drive trước.",
@@ -1039,7 +1016,6 @@ export const vi: Record<TranslationKey, string> = {
   "auth.quickPin": "Quick PIN",
   "auth.registerEncryptedNote": "Encrypted on your server. The password unlocks it.",
   "auth.registerLede": "One password for sign-in and the vault.",
-  "auth.registerPlainNote": "Unencrypted. Anyone with the server files can read it.",
   "auth.savedKeyRejected": "The server did not accept the saved key. Unlock with your password.",
   "auth.serverDidNotAnswer": "Server did not answer.",
   "auth.serverKeyRejected": "The server did not accept that key.",
@@ -1088,7 +1064,6 @@ export const vi: Record<TranslationKey, string> = {
   "backup.server.error.generic": "Something went wrong with the server backup. Try again.",
   "backup.server.error.noPending": "There is no server backup left to move.",
   "backup.server.error.offline": "The server cannot be reached. Check your connection and try again.",
-  "backup.server.error.plainMode": "Google Drive backup is only available for encrypted vaults. This server backup can only be deleted.",
   "backup.server.error.session": "Your session has ended. Sign in again.",
   "backup.server.error.uploadFailed": "The backup could not be uploaded to Google Drive. Nothing was deleted; try again.",
   "backup.server.error.vaultLocked": "Unlock the ppipac vault first, then try again.",
@@ -1498,8 +1473,6 @@ export const vi: Record<TranslationKey, string> = {
   "details.ownWallpaper": "This chat uses its own image.",
   "details.phoneInvalid": "Enter a phone number with the country code.",
   "details.pin": "Pin",
-  "details.plainStorage": "Plain storage",
-  "details.plainWarning": "Anyone who can read the server files can read these messages.",
   "details.remove": "Remove",
   "details.removeMemberBody": "They lose access to this group's new messages. You can add them back later.",
   "details.removeMemberTitle": "Remove {name}?",
@@ -1538,7 +1511,6 @@ export const vi: Record<TranslationKey, string> = {
   "err.loginUnsupported": "This source does not support an interactive login.",
   "err.noServerConfigured": "No server is configured.",
   "err.noSessionToken": "No session token",
-  "err.plainModeUnsupported": "Bridge accounts need encrypted storage. This account is in plain mode.",
   "err.pollClosed": "That poll is closed.",
   "err.requestFailed": "The request failed.",
   "err.sessionEnded": "Your session has ended. Sign in again.",
@@ -2171,8 +2143,6 @@ export const vi: Record<TranslationKey, string> = {
   "settings.account.pinLengthError": "Use 4 to 12 digits.",
   "settings.account.pinMismatch": "The two PINs do not match.",
   "settings.account.pinSaveFailed": "The quick PIN could not be saved.",
-  "settings.account.plainNotice": "Plain mode is a deliberate choice. Moving to encrypted storage is not offered in this build.",
-  "settings.account.plainWarning": "Anyone who can read the server files can read your messages.",
   "settings.account.quickChecking": "Checking this device…",
   "settings.account.quickPasswordEveryLock": "The account password is needed after every lock.",
   "settings.account.quickPin": "Quick PIN",
@@ -2353,7 +2323,6 @@ export const vi: Record<TranslationKey, string> = {
   "status.lockedBody": "Locked. Unlock to read and send messages.",
   "status.locking": "Locking…",
   "status.manageAccounts": "Manage accounts & sources",
-  "status.plainBody": "Messages are stored without encryption. Anyone who can read the server files can read them.",
   "status.signedInAs": "Signed in as {username}",
   "status.sourcesConnected": "{connected} of {total} connected",
   "status.stateConnected": "Connected",
@@ -2375,7 +2344,6 @@ export const vi: Record<TranslationKey, string> = {
   "status.vault": "Vault",
   "status.vaultLocked": "Locked",
   "status.vaultOpen": "Open",
-  "status.vaultPlain": "Plain",
   "status.vaultSegment": "Vault {vault}",
   "status.whatsappConnectedBody": "Messages arrive through your bridge and sync here.",
   "status.whatsappErrorBody": "The bridge reported an error.",
@@ -2468,7 +2436,6 @@ export const vi: Record<TranslationKey, string> = {
   "settings.value.on": "On",
   "settings.value.onDemand": "On demand",
   "settings.value.oneAccount": "1 account",
-  "settings.value.plainStorage": "Plain storage",
   "settings.value.saving": "Saving…",
   "settings.value.schedulerOff": "Scheduler off",
   "settings.value.schedulerOn": "Scheduler on",

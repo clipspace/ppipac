@@ -31,6 +31,7 @@ import {
 } from "./outbox-upload";
 
 const media = { id: "media-1", kind: "image", mime_type: "image/png" } as MediaRef;
+const TEST_OPTIONS = { key: new Uint8Array(32).fill(5) };
 
 function photo(clientId = "p1", chatId = "chat-a"): OutboxEntry {
   return createOutboxEntry({
@@ -211,8 +212,10 @@ describe("switching chats during an upload", () => {
 
 describe("closing the page during an upload", () => {
   it("restores the message with its file, chat and client id", () => {
-    saveOutboxEntries("me", start([photo()], "p1"));
-    const [restored] = recoverOutboxEntries(loadOutboxEntries("me"));
+    saveOutboxEntries("me", start([photo()], "p1"), TEST_OPTIONS);
+    const [restored] = recoverOutboxEntries(
+      loadOutboxEntries("me", TEST_OPTIONS),
+    );
     expect(restored).toMatchObject({
       client_id: "p1",
       chat_id: "chat-a",
@@ -334,10 +337,10 @@ describe("an attachment refused for good", () => {
 
 describe("after a reload", () => {
   it("uploads and sends the queued attachment as the same message", async () => {
-    saveOutboxEntries("me", start([photo()], "p1"));
+    saveOutboxEntries("me", start([photo()], "p1"), TEST_OPTIONS);
     const upload = vi.fn(async () => media);
     const { state, host } = workspace(
-      recoverOutboxEntries(loadOutboxEntries("me")),
+      recoverOutboxEntries(loadOutboxEntries("me", TEST_OPTIONS)),
       upload,
     );
     expect(nextOutboxEntry(state.entries)?.client_id).toBe("p1");

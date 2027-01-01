@@ -75,7 +75,7 @@ afterEach(() => {
 });
 
 describe("server backup status parsing", () => {
-  it("parses the documented status shape", () => {
+  it("parses the documented status shape and ignores legacy plain_mode", () => {
     expect(
       parseServerBackupStatus({
         ...PENDING,
@@ -85,8 +85,13 @@ describe("server backup status parsing", () => {
     ).toEqual({
       ...PENDING,
       vault_locked: false,
-      plain_mode: false,
     });
+    const legacyPlain = parseServerBackupStatus({
+      ...PENDING,
+      plain_mode: true,
+    });
+    expect(legacyPlain).toEqual(PENDING);
+    expect("plain_mode" in (legacyPlain ?? {})).toBe(false);
   });
 
   it("rejects a status without a boolean pending flag", () => {
@@ -145,10 +150,13 @@ describe("server backup error mapping", () => {
       "settings.backupDrive.error.notConnected",
     );
     expect(serverBackupErrorKey("plain_mode_unsupported")).toBe(
-      "settings.backupDrive.error.plainMode",
+      "auth.encryptedRequired",
     );
     expect(serverBackupErrorKey("plain_mode")).toBe(
-      "settings.backupDrive.error.plainMode",
+      "auth.encryptedRequired",
+    );
+    expect(serverBackupErrorKey("encrypted_required")).toBe(
+      "auth.encryptedRequired",
     );
     expect(serverBackupErrorKey("no_pending_backup")).toBe(
       "settings.serverBackup.error.noPending",
@@ -224,7 +232,7 @@ describe("server backup error mapping", () => {
 });
 
 describe("server backup move/delete decisions", () => {
-  it("offers Drive connect while disconnected and blocks plain/not configured/locked", () => {
+  it("offers Drive connect while disconnected and blocks not configured/locked", () => {
     expect(serverBackupMoveMode(PENDING)).toBe("connect");
     expect(serverBackupMoveBlockReason(PENDING)).toBeNull();
 
@@ -236,12 +244,6 @@ describe("server backup move/delete decisions", () => {
     expect(serverBackupMoveMode(connected)).toBe("move");
 
     expect(
-      serverBackupMoveBlockReason({ ...PENDING, plain_mode: true }),
-    ).toBe("settings.backupDrive.error.plainMode");
-    expect(
-      serverBackupMoveBlockReason(PENDING, { plainMode: true }),
-    ).toBe("settings.backupDrive.error.plainMode");
-    expect(
       serverBackupMoveBlockReason({ ...PENDING, drive_configured: false }),
     ).toBe("settings.backupDrive.error.notConfigured");
     expect(
@@ -250,9 +252,6 @@ describe("server backup move/delete decisions", () => {
     expect(
       serverBackupMoveBlockReason({ ...connected, can_move: false }),
     ).toBe("settings.serverBackup.error.notAvailable");
-    expect(serverBackupMoveMode({ ...PENDING, plain_mode: true })).toBe(
-      "blocked",
-    );
   });
 
   it("auto-moves only when connected, allowed and unlocked", () => {
@@ -262,9 +261,6 @@ describe("server backup move/delete decisions", () => {
     expect(
       shouldAutoMoveServerBackup({ ...ready, vault_locked: true }),
     ).toBe(false);
-    expect(shouldAutoMoveServerBackup({ ...ready, plain_mode: true })).toBe(
-      false,
-    );
     expect(shouldAutoMoveServerBackup({ ...ready, can_move: false })).toBe(
       false,
     );
@@ -419,7 +415,8 @@ describe("server backup API wiring", () => {
     ["vault_locked", "settings.backupDrive.error.locked"],
     ["drive_not_configured", "settings.backupDrive.error.notConfigured"],
     ["drive_not_connected", "settings.backupDrive.error.notConnected"],
-    ["plain_mode_unsupported", "settings.backupDrive.error.plainMode"],
+    ["plain_mode_unsupported", "auth.encryptedRequired"],
+    ["encrypted_required", "auth.encryptedRequired"],
     ["no_pending_backup", "settings.serverBackup.error.noPending"],
     ["upload_failed", "settings.serverBackup.error.uploadFailed"],
     ["verify_failed", "settings.serverBackup.error.verifyFailed"],

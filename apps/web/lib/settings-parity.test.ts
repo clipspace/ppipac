@@ -36,7 +36,6 @@ function t(
 }
 
 const STATE: SettingsIndexState = {
-  storageMode: "encrypted",
   locked: false,
   accountCount: 2,
   appearanceName: "YORD",
@@ -119,12 +118,8 @@ describe("settings index and section mapping", () => {
 
     expect(settingsSectionValue("account", STATE, t)).toBe("Unlocked");
     expect(
-      settingsSectionValue(
-        "account",
-        { ...STATE, storageMode: "plain" },
-        t,
-      ),
-    ).toBe("Plain storage");
+      settingsSectionValue("account", { ...STATE, locked: true }, t),
+    ).toBe("Locked");
     expect(settingsSectionValue("chats", STATE, t)).toBe("2 accounts");
     expect(settingsSectionValue("appearance", STATE, t)).toBe(
       "YORD · Graphite",
@@ -154,6 +149,7 @@ describe("settings index and section mapping", () => {
     expect(ids("display name")).toEqual(["account"]);
     expect(ids("2 accounts")).toEqual(["chats"]);
     expect(ids("YORD")).toEqual(["appearance"]);
+    expect(ids("plain")).toEqual([]);
     expect(ids("zzznope")).toEqual([]);
   });
 });

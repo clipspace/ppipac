@@ -1,6 +1,11 @@
-import type { StorageMode, User, Vault } from "@ppipac/contracts";
+import type { User, Vault } from "@ppipac/contracts";
 
 import { openCachePayload, sealCachePayload } from "@/lib/crypto";
+import {
+  isEncryptedStorageMode,
+  isEncryptedVault,
+  storedSessionHasLegacyPlain,
+} from "@/lib/storage-mode";
 
 const SESSION_KEY = "ppipac.session.v1";
 const RETURN_KEY = "ppipac.returnTo.v1";
@@ -18,8 +23,16 @@ export interface StoredSession {
    * The vault was opened locally while the server was unreachable, so the
    * per-session server unlock has not been confirmed yet. Cleared on reconnect.
    */
+  /** The vault was opened locally while the server was unreachable, so the
+   * per-session server unlock has not been confirmed yet. Cleared on reconnect.
+   */
   serverCheckPending?: boolean;
   expiresAt?: string;
+  /**
+   * The stored tab session belongs to the removed plain-storage mode. It is
+   * refused with migration guidance and never used as a session.
+   */
+  legacyPlainStorage?: boolean;
 }
 
 const memory = new Map<string, string>();
@@ -53,21 +66,7 @@ function removeRaw(key: string): void {
 }
 
 function isVault(value: unknown): value is Vault {
-  if (!value || typeof value !== "object") return false;
-  const record = value as Record<string, unknown>;
-  if (record.version !== 1) return false;
-  if (record.mode === "plain") return true;
-  if (record.mode !== "encrypted") return false;
-  return (
-    typeof record.wrapped_dek_b64 === "string" &&
-    typeof record.verifier_b64 === "string" &&
-    typeof record.kdf === "object" &&
-    record.kdf !== null
-  );
-}
-
-function isStorageMode(value: unknown): value is StorageMode {
-  return value === "encrypted" || value === "plain";
+  return isEncryptedVault(value);
 }
 
 function isUser(value: unknown): value is User {
@@ -76,7 +75,7 @@ function isUser(value: unknown): value is User {
   return (
     typeof record.id === "string" &&
     typeof record.username === "string" &&
-    isStorageMode(record.storage_mode) &&
+    isEncryptedStorageMode(record.storage_mode) &&
     typeof record.created_at === "string"
   );
 }
@@ -88,6 +87,15 @@ export function readStoredSession(): StoredSession | null {
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return null;
     const record = parsed as Record<string, unknown>;
+    if (storedSessionHasLegacyPlain(record)) {
+      return {
+        token: typeof record.token === "string" ? record.token : "",
+        username:
+          typeof record.username === "string" ? record.username : "",
+        vault: null,
+        legacyPlainStorage: true,
+      };
+    }
     if (typeof record.token !== "string" || record.token.length === 0) {
       return null;
     }
@@ -118,14 +126,15 @@ export function readStoredSession(): StoredSession | null {
 }
 
 export function writeStoredSession(session: StoredSession): void {
-  writeRaw(SESSION_KEY, JSON.stringify(session));
+  const { legacyPlainStorage: _legacy, ...safe } = session;
+  writeRaw(SESSION_KEY, JSON.stringify(safe));
 }
 
 export function updateStoredSession(
   patch: Partial<Omit<StoredSession, "token" | "username">>,
 ): StoredSession | null {
   const current = readStoredSession();
-  if (!current) return null;
+  if (!current || current.legacyPlainStorage) return null;
   const next: StoredSession = { ...current, ...patch };
   writeStoredSession(next);
   return next;
@@ -212,31 +221,25 @@ function removeCacheRaw(key: string): void {
 }
 
 /**
- * Persist one user's chat list and message pages. With a vault key the payload
- * is sealed with XChaCha20-Poly1305 bound to the key and user id, so a locked
- * vault or another account cannot read the cache; plain accounts store JSON.
+ * Persist one user's chat list and message pages. All accounts are encrypted,
+ * so the payload is always sealed with XChaCha20-Poly1305 bound to the key and
+ * user id; without an unlocked vault key nothing is written.
  */
 export function writeStoredChatCache(
   userId: string,
   plaintext: string,
   key: Uint8Array | null = null,
   now: number = Date.now(),
-  mode?: StorageMode,
 ): boolean {
-  const effectiveMode: StorageMode = mode ?? (key ? "encrypted" : "plain");
-  if (effectiveMode === "encrypted" && !key) return false;
-  if (effectiveMode === "plain" && key) return false;
+  if (!key) return false;
   let envelope: StoredChatCacheEnvelope;
   try {
-    envelope =
-      effectiveMode === "encrypted" && key
-        ? {
-            version: 1,
-            savedAt: now,
-            encrypted: true,
-            data: sealCachePayload(key, userId, plaintext),
-          }
-        : { version: 1, savedAt: now, encrypted: false, data: plaintext };
+    envelope = {
+      version: 1,
+      savedAt: now,
+      encrypted: true,
+      data: sealCachePayload(key, userId, plaintext),
+    };
   } catch {
     return false;
   }
@@ -244,15 +247,13 @@ export function writeStoredChatCache(
 }
 
 /**
- * Read the cached payload; `null` when missing, corrupt, locked or when the
- * envelope's encryption mode does not match the account. Plain accounts must
- * ask for `"plain"` explicitly so a forged plaintext envelope cannot downgrade
- * an encrypted account's cache.
+ * Read the cached payload; `null` when missing, corrupt, locked or unsealed.
+ * An unencrypted envelope is legacy downgrade data and is removed rather than
+ * ever being shown to an account.
  */
 export function readStoredChatCache(
   userId: string,
   key: Uint8Array | null = null,
-  mode?: StorageMode,
 ): string | null {
   const raw = readCacheRaw(chatCacheKey(userId));
   if (!raw) return null;
@@ -272,14 +273,11 @@ export function readStoredChatCache(
   ) {
     return null;
   }
-  const expectedMode: StorageMode =
-    mode ?? (key !== null ? "encrypted" : "plain");
-  if (expectedMode === "plain") {
-    if (mode === undefined && key === null) return null;
-    if (record.encrypted || key !== null) return null;
-    return record.data;
+  if (!record.encrypted) {
+    removeCacheRaw(chatCacheKey(userId));
+    return null;
   }
-  if (!record.encrypted || !key) return null;
+  if (!key) return null;
   return openCachePayload(key, userId, record.data);
 }
 

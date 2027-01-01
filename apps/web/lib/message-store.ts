@@ -4,7 +4,6 @@ import type {
   Message,
   MessageDeletedEvent,
   ReceiptEvent,
-  StorageMode,
 } from "@ppipac/contracts";
 
 import { preserveLocalMediaCaption } from "@/lib/media-group";
@@ -491,13 +490,12 @@ export function pruneChatCache(snapshot: ChatCacheSnapshot): ChatCacheSnapshot {
   };
 }
 
-/** Read and validate one user's cached chats/messages. */
+/** Read and validate one user's sealed cached chats/messages. */
 export function loadChatCache(
   userId: string,
   key: Uint8Array | null = null,
-  mode?: StorageMode,
 ): ChatCacheSnapshot | null {
-  const raw = readStoredChatCache(userId, key, mode);
+  const raw = readStoredChatCache(userId, key);
   if (!raw) return null;
   try {
     return normalizeChatCache(JSON.parse(raw));
@@ -511,16 +509,9 @@ export function saveChatCache(
   snapshot: ChatCacheSnapshot,
   key: Uint8Array | null = null,
   now: number = Date.now(),
-  mode?: StorageMode,
 ): boolean {
   const pruned = pruneChatCache({ ...snapshot, savedAt: now });
-  return writeStoredChatCache(
-    userId,
-    JSON.stringify(pruned),
-    key,
-    now,
-    mode,
-  );
+  return writeStoredChatCache(userId, JSON.stringify(pruned), key, now);
 }
 
 /** Drop cached messages/chats for one user, or every user when omitted. */

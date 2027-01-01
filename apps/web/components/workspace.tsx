@@ -455,15 +455,8 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   );
 
   const outboxStorageOptions = useCallback((): OutboxStorageOptions | undefined => {
-    const currentUser = userRef.current;
-    if (!currentUser) return undefined;
-    if (currentUser.storage_mode === "encrypted") {
-      return {
-        mode: "encrypted",
-        key: resolveCacheKey(authRef.current),
-      };
-    }
-    return { mode: "plain", key: null };
+    if (!userRef.current) return undefined;
+    return { key: resolveCacheKey(authRef.current) };
   }, []);
 
   const queueCacheWrite = useCallback(
@@ -487,13 +480,12 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     };
   }, []);
 
-  // Boot the cache once the workspace is unlocked. Encrypted accounts need
-  // the vault DEK; without it nothing is read or written in plaintext.
+  // Boot the cache once the workspace is unlocked. Every account is encrypted
+  // and needs the vault DEK; without it nothing is read or written in plaintext.
   useEffect(() => {
     if (!user?.id || locked || authStatus !== "unlocked") return;
-    const encrypted = user.storage_mode === "encrypted";
     const key = resolveCacheKey(authRef.current);
-    if (encrypted && !key) {
+    if (!key) {
       cacheUserIdRef.current = null;
       cacheKeyRef.current = null;
       cacheSnapshotRef.current = null;
@@ -510,7 +502,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     setCacheKeyVersion((value) => value + 1);
     let snapshot: ChatCacheSnapshot;
     try {
-      snapshot = loadChatCache(user.id, key, user.storage_mode) ?? emptyChatCache();
+      snapshot = loadChatCache(user.id, key) ?? emptyChatCache();
     } catch {
       snapshot = emptyChatCache();
     }
@@ -538,7 +530,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         setMessagesError(null);
       }
     }
-  }, [auth, authStatus, locked, user?.id, user?.storage_mode]);
+  }, [auth, authStatus, locked, user?.id]);
 
   // Drop in-memory plaintext/key references when the vault locks or signs
   // out, but keep the sealed cache on disk so an offline unlock can read it.
@@ -581,21 +573,19 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     return storeLocation;
   }, [authStatus, locked, chatId, messageId]);
 
-  // Persist the chat list and active message log under the same key the cache
-  // was opened with (encrypted for vault accounts, plain for plain accounts).
-  // Read-modify-write runs under the cross-tab cache lock and re-reads what
-  // another tab saved, so two tabs with different open chats do not clobber
-  // each other's cached messages.
+  // Persist the chat list and active message log under the same sealed key the
+  // cache was opened with. Read-modify-write runs under the cross-tab cache
+  // lock and re-reads what another tab saved, so two tabs with different open
+  // chats do not clobber each other's cached messages.
   useEffect(() => {
     const uid = user?.id;
     const snapshot = cacheSnapshotRef.current;
-    const mode = user?.storage_mode;
-    if (!uid || !mode || locked || authStatus !== "unlocked" || !snapshot) {
+    if (!uid || locked || authStatus !== "unlocked" || !snapshot) {
       return;
     }
     if (chats.length === 0 && !serverChatsLoadedRef.current) return;
     const key = cacheKeyRef.current;
-    if (mode === "encrypted" && !key) return;
+    if (!key) return;
     const next =
       chats.length === 0
         ? cacheChats({ ...snapshot, messagesByChat: {} }, [])
@@ -611,8 +601,8 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         return;
       }
       const currentKey = cacheKeyRef.current;
-      if (mode === "encrypted" && (!currentKey || currentKey !== key)) return;
-      const stored = loadChatCache(uid, currentKey, mode);
+      if (!currentKey || currentKey !== key) return;
+      const stored = loadChatCache(uid, currentKey);
       const merged =
         chats.length === 0
           ? cacheChats(
@@ -621,7 +611,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
             )
           : cacheChats(stored ?? next, chats);
       cacheSnapshotRef.current = merged;
-      saveChatCache(uid, merged, currentKey, Date.now(), mode);
+      saveChatCache(uid, merged, currentKey, Date.now());
     });
   }, [
     authStatus,
@@ -630,17 +620,14 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     locked,
     queueCacheWrite,
     user?.id,
-    user?.storage_mode,
   ]);
 
   useEffect(() => {
     const uid = user?.id;
     const snapshot = cacheSnapshotRef.current;
     const target = messagesChatId;
-    const mode = user?.storage_mode;
     if (
       !uid ||
-      !mode ||
       locked ||
       authStatus !== "unlocked" ||
       !snapshot ||
@@ -651,7 +638,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       return;
     }
     const key = cacheKeyRef.current;
-    if (mode === "encrypted" && !key) return;
+    if (!key) return;
     const next = cacheMessages(snapshot, target, messages);
     cacheSnapshotRef.current = next;
     queueCacheWrite(uid, async () => {
@@ -664,11 +651,11 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         return;
       }
       const currentKey = cacheKeyRef.current;
-      if (mode === "encrypted" && (!currentKey || currentKey !== key)) return;
-      const stored = loadChatCache(uid, currentKey, mode);
+      if (!currentKey || currentKey !== key) return;
+      const stored = loadChatCache(uid, currentKey);
       const merged = cacheMessages(stored ?? next, target, messages);
       cacheSnapshotRef.current = merged;
-      saveChatCache(uid, merged, currentKey, Date.now(), mode);
+      saveChatCache(uid, merged, currentKey, Date.now());
     });
   }, [
     authStatus,
@@ -678,7 +665,6 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     messagesChatId,
     queueCacheWrite,
     user?.id,
-    user?.storage_mode,
   ]);
 
   const activeChat = useMemo(
@@ -1912,9 +1898,9 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     ],
   );
 
-  // Hydrate the per-user outbox once the workspace is unlocked. Encrypted
-  // accounts only read sealed entries with the live DEK; locking clears the
-  // in-memory copy and leaves the sealed queue for the next unlock.
+  // Hydrate the per-user outbox once the workspace is unlocked. It only reads
+  // sealed entries with the live DEK; locking clears the in-memory copy and
+  // leaves the sealed queue for the next unlock.
   useEffect(() => {
     if (!user?.id) {
       outboxUserIdRef.current = null;
@@ -1931,7 +1917,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       return;
     }
     const options = outboxStorageOptions();
-    if (user.storage_mode === "encrypted" && !options?.key) return;
+    if (!options?.key) return;
     if (outboxHydratedForRef.current === user.id) return;
     outboxHydratedForRef.current = user.id;
     outboxUserIdRef.current = user.id;
@@ -1947,7 +1933,6 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     outboxStorageOptions,
     scheduleOutboxTimer,
     user?.id,
-    user?.storage_mode,
   ]);
 
   useEffect(() => {

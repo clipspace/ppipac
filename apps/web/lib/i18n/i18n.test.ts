@@ -278,6 +278,51 @@ describe("mobile parity key coverage", () => {
     }
   });
 
+  it("ships the encrypted-required migration copy in every locale", () => {
+    expect(SUPPORTED_LOCALES).toHaveLength(19);
+    for (const locale of SUPPORTED_LOCALES) {
+      expect(
+        dictionaries[locale]["auth.encryptedRequired"]?.trim(),
+        locale,
+      ).toBeTruthy();
+    }
+    expect(dictionaries.en["auth.encryptedRequired"]).toBe(
+      "Encrypted storage is required. This account still uses legacy plain storage; migrate it, then sign in again.",
+    );
+    expect(dictionaries.cs["auth.encryptedRequired"]).toContain(
+      "Vyžaduje se šifrované úložiště",
+    );
+    for (const locale of SUPPORTED_LOCALES.filter((code) => code !== "cs")) {
+      expect(dictionaries[locale]["auth.encryptedRequired"], locale).toBe(
+        dictionaries.en["auth.encryptedRequired"],
+      );
+    }
+  });
+
+  it("has no plain-storage option keys left", () => {
+    const removed = [
+      "auth.plain",
+      "auth.plainModeNote",
+      "auth.storagePlainOption",
+      "settings.plainTitle",
+      "settings.backupDrive.plainTitle",
+      "settings.backupDrive.error.plainMode",
+      "settings.value.plainStorage",
+      "status.plainBody",
+      "status.vaultPlain",
+      "details.plainStorage",
+      "err.plainModeUnsupported",
+    ];
+    for (const locale of SUPPORTED_LOCALES) {
+      for (const key of removed) {
+        expect(
+          (dictionaries[locale] as Record<string, string | undefined>)[key],
+          `${locale} ${key}`,
+        ).toBeUndefined();
+      }
+    }
+  });
+
   it("ships every WhatsApp pairing recovery key in all 19 locales", () => {
     const keys = [
       "connect.alreadyLinkedTitle",

@@ -178,7 +178,7 @@ export function DetailsDrawer({
   onSnooze,
   onUnsnooze,
 }: DetailsDrawerProps) {
-  const { user, locked, storageMode, logout } = useAuth();
+  const { user, locked, logout } = useAuth();
   const { bridgeStatus } = useRealtime();
   const { t } = useI18n();
   const toast = useOptionalToast();
@@ -1411,15 +1411,11 @@ export function DetailsDrawer({
                       </span>
                       <span className="yord-row-copy flex-1">
                         <span className="yord-row-title">
-                          {storageMode === "plain"
-                            ? "Plain storage"
-                            : locked
-                              ? "Encrypted · locked"
-                              : "Encrypted · unlocked"}
+                          {locked ? "Encrypted · locked" : "Encrypted · unlocked"}
                         </span>
                       </span>
                     </div>
-                    {!locked && storageMode === "encrypted" ? (
+                    {!locked ? (
                       <DetailRow
                         icon={<LockIcon />}
                         title="Lock now"
@@ -1428,11 +1424,9 @@ export function DetailsDrawer({
                     ) : null}
                   </div>
                   <p className="yord-meta px-2">
-                    {storageMode === "plain"
-                      ? "Messages are stored without encryption. Anyone with access to the server files can read them."
-                      : locked
-                        ? "Content is unreadable until you unlock. The server holds no key while locked."
-                        : "The server holds the key in memory while unlocked so it can sync messages. It drops the key after the idle timeout or when you lock."}
+                    {locked
+                      ? "Content is unreadable until you unlock. The server holds no key while locked."
+                      : "The server holds the key in memory while unlocked so it can sync messages. It drops the key after the idle timeout or when you lock."}
                   </p>
                 </DetailSection>
 

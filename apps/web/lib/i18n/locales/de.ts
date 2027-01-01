@@ -83,10 +83,6 @@ export const de: Record<TranslationKey, string> = {
     "Dieser Benutzername ist auf diesem Server bereits vergeben. Melde dich stattdessen an.",
   "auth.usernameHint":
     "3–64 Zeichen. Buchstaben, Zahlen, Punkte, Bindestriche und Unterstriche.",
-  "auth.encryptedModeNote":
-    "Nachrichten werden im Ruhezustand verschlüsselt. Das Kontopasswort entsperrt den Tresor; eine separate PIN gibt es nicht.",
-  "auth.plainModeNote":
-    "Dieses Konto speichert Nachrichten unverschlüsselt. Wer Zugriff auf die Serverdateien hat, kann sie lesen.",
   "auth.signInAgainVault":
     "Melde dich erneut an, um deinen Tresor zu laden.",
   "auth.noVaultInTab":
@@ -109,6 +105,8 @@ export const de: Record<TranslationKey, string> = {
   "common.hide": "Verbergen",
   "auth.badCredentials": "Benutzername oder Passwort stimmen nicht.",
   "auth.genericError": "Das hat nicht funktioniert. Versuche es erneut.",
+  "auth.encryptedRequired":
+    "Encrypted storage is required. This account still uses legacy plain storage; migrate it, then sign in again.",
   "auth.sessionEnded": "Deine Sitzung ist beendet. Melde dich erneut an.",
   "auth.vaultLockedNotice":
     "Der Tresor ist gesperrt. Entsperre ihn, um Nachrichten zu lesen und zu senden.",
@@ -117,19 +115,7 @@ export const de: Record<TranslationKey, string> = {
   "auth.checkingServer": "Server wird geprüft…",
   "auth.alreadySetUp":
     "Dieser Server ist bereits eingerichtet. Weiterleitung zur Anmeldung…",
-  "auth.storageQuestion": "Wähle, wie dieser Server Nachrichten speichert.",
-  "auth.storageExplain":
-    "Der verschlüsselte Modus schützt gespeicherte Inhalte. Der unverschlüsselte Modus speichert sie ohne Schutz.",
-  "auth.storageEncryptedAtRest": "Verschlüsselt im Ruhezustand",
-  "auth.storageEncryptedHint":
-    "Dein Kontopasswort leitet den Schlüssel auf diesem Gerät ab. Es gibt keine separate PIN und keine Wiederherstellung, wenn du sie vergisst.",
-  "auth.storagePlainOption": "Unverschlüsselt",
-  "auth.storagePlainHint":
-    "Wer die Serverdateien lesen kann, kann deine Nachrichten lesen. Nichts ist gesperrt.",
-  "auth.storageHeading": "Speicher",
   "auth.encrypted": "Verschlüsselt",
-  "auth.plain": "Unverschlüsselt",
-
   "nav.conversations": "Gespräche",
   "nav.sources": "Quellen",
   "nav.later": "Später",
@@ -274,15 +260,10 @@ export const de: Record<TranslationKey, string> = {
     "Wer den Tresor stiehlt, kann ein schwaches Passwort offline durchprobieren. Ein längeres Passwort oder ein paar unzusammenhängende Wörter ist sicherer.",
   "settings.noPasswordRecovery":
     "Es gibt keine Passwortwiederherstellung. Geht das Passwort verloren, ist der verschlüsselte Inhalt verloren.",
-  "settings.plainTitle": "Dieses Konto speichert Nachrichten ohne Verschlüsselung.",
-  "settings.plainBody":
-    "Wer die Serverdateien lesen kann, kann deine Nachrichten und Medien lesen. Das war eine ausdrückliche Wahl bei der Registrierung, kein Notbehelf.",
   "settings.vaultLockedBody":
     "Der Tresor ist gesperrt. Lesen und Senden bleiben nicht verfügbar, bis du mit deinem Passwort entsperrst.",
   "settings.vaultUnlockedBody":
     "Der Tresor ist entsperrt. Sperren verwirft den Serverschlüssel sofort; ausstehende Inhalte werden bis zur nächsten Entsperrung unlesbar.",
-  "settings.vaultPlainBody":
-    "Konten im unverschlüsselten Modus sind immer entsperrt. Es gibt keinen Tresorschlüssel zum Verwerfen.",
   "settings.autoLockNote":
     "Nach so vielen Minuten ohne Aktivität sperrt sich der Tresor auf dem Server und in den Web-, Mobil- und Desktop-Clients. 0 schaltet die Leerlaufsperre aus; die Sperrtaste sperrt weiterhin sofort.",
   "settings.legalAndSource": "Rechtliches und Quelle",
@@ -612,8 +593,6 @@ export const de: Record<TranslationKey, string> = {
   "settings.backupDrive.loadError": "Der Status der Google-Drive-Sicherung konnte nicht geladen werden.",
   "settings.backupDrive.notConfiguredTitle": "Die Google-Drive-Sicherung ist auf dem Server noch nicht eingerichtet",
   "settings.backupDrive.notConfiguredBody": "Ein Administrator muss eine Google-OAuth-App registrieren und auf dem Server GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET und BACKUP_TOKEN_KEY festlegen, bevor du Drive verbinden kannst. GOOGLE_REDIRECT_URI ist optional und zeigt standardmäßig auf die URL /api/v1/backup/drive/callback des Servers.",
-  "settings.backupDrive.plainTitle": "Verschlüsselte Sicherungen benötigen einen verschlüsselten Tresor",
-  "settings.backupDrive.plainBody": "Dieses Konto nutzt unverschlüsselten Speicher, daher ist die Google-Drive-Sicherung nicht verfügbar. Verschlüsselte Sicherungen erfordern ein Konto mit einem verschlüsselten Tresor.",
   "settings.backupDrive.lockedNote": "Entsperre den ppipac-Tresor, um jetzt eine Sicherung durchzuführen. Automatische Sicherungen werden nach dem Entsperren ebenfalls fortgesetzt.",
   "settings.backupDrive.connect": "Google Drive verbinden",
   "settings.backupDrive.connecting": "Google wird geöffnet…",
@@ -697,7 +676,6 @@ export const de: Record<TranslationKey, string> = {
   "settings.backupDrive.loadBackupsError": "Sicherungen konnten nicht von Google Drive geladen werden.",
   "settings.backupDrive.noBackups": "Noch keine Sicherungen in deinem Google Drive.",
   "settings.backupDrive.error.notConfigured": "Die Google-Drive-Sicherung ist auf diesem Server noch nicht eingerichtet.",
-  "settings.backupDrive.error.plainMode": "Die Google-Drive-Sicherung ist nur für verschlüsselte Tresore verfügbar.",
   "settings.backupDrive.error.reconnect": "Google Drive muss erneut verbunden werden. Verbinde Google Drive noch einmal.",
   "settings.backupDrive.error.locked": "Entsperre zuerst den ppipac-Tresor und versuche die Sicherung dann erneut.",
   "settings.backupDrive.error.notConnected": "Verbinde zuerst Google Drive.",
@@ -1045,7 +1023,6 @@ export const de: Record<TranslationKey, string> = {
   "auth.quickPin": "Quick PIN",
   "auth.registerEncryptedNote": "Encrypted on your server. The password unlocks it.",
   "auth.registerLede": "One password for sign-in and the vault.",
-  "auth.registerPlainNote": "Unencrypted. Anyone with the server files can read it.",
   "auth.savedKeyRejected": "The server did not accept the saved key. Unlock with your password.",
   "auth.serverDidNotAnswer": "Server did not answer.",
   "auth.serverKeyRejected": "The server did not accept that key.",
@@ -1094,7 +1071,6 @@ export const de: Record<TranslationKey, string> = {
   "backup.server.error.generic": "Something went wrong with the server backup. Try again.",
   "backup.server.error.noPending": "There is no server backup left to move.",
   "backup.server.error.offline": "The server cannot be reached. Check your connection and try again.",
-  "backup.server.error.plainMode": "Google Drive backup is only available for encrypted vaults. This server backup can only be deleted.",
   "backup.server.error.session": "Your session has ended. Sign in again.",
   "backup.server.error.uploadFailed": "The backup could not be uploaded to Google Drive. Nothing was deleted; try again.",
   "backup.server.error.vaultLocked": "Unlock the ppipac vault first, then try again.",
@@ -1504,8 +1480,6 @@ export const de: Record<TranslationKey, string> = {
   "details.ownWallpaper": "This chat uses its own image.",
   "details.phoneInvalid": "Enter a phone number with the country code.",
   "details.pin": "Pin",
-  "details.plainStorage": "Plain storage",
-  "details.plainWarning": "Anyone who can read the server files can read these messages.",
   "details.remove": "Remove",
   "details.removeMemberBody": "They lose access to this group's new messages. You can add them back later.",
   "details.removeMemberTitle": "Remove {name}?",
@@ -1544,7 +1518,6 @@ export const de: Record<TranslationKey, string> = {
   "err.loginUnsupported": "This source does not support an interactive login.",
   "err.noServerConfigured": "No server is configured.",
   "err.noSessionToken": "No session token",
-  "err.plainModeUnsupported": "Bridge accounts need encrypted storage. This account is in plain mode.",
   "err.pollClosed": "That poll is closed.",
   "err.requestFailed": "The request failed.",
   "err.sessionEnded": "Your session has ended. Sign in again.",
@@ -2177,8 +2150,6 @@ export const de: Record<TranslationKey, string> = {
   "settings.account.pinLengthError": "Use 4 to 12 digits.",
   "settings.account.pinMismatch": "The two PINs do not match.",
   "settings.account.pinSaveFailed": "The quick PIN could not be saved.",
-  "settings.account.plainNotice": "Plain mode is a deliberate choice. Moving to encrypted storage is not offered in this build.",
-  "settings.account.plainWarning": "Anyone who can read the server files can read your messages.",
   "settings.account.quickChecking": "Checking this device…",
   "settings.account.quickPasswordEveryLock": "The account password is needed after every lock.",
   "settings.account.quickPin": "Quick PIN",
@@ -2359,7 +2330,6 @@ export const de: Record<TranslationKey, string> = {
   "status.lockedBody": "Locked. Unlock to read and send messages.",
   "status.locking": "Locking…",
   "status.manageAccounts": "Manage accounts & sources",
-  "status.plainBody": "Messages are stored without encryption. Anyone who can read the server files can read them.",
   "status.signedInAs": "Signed in as {username}",
   "status.sourcesConnected": "{connected} of {total} connected",
   "status.stateConnected": "Connected",
@@ -2381,7 +2351,6 @@ export const de: Record<TranslationKey, string> = {
   "status.vault": "Vault",
   "status.vaultLocked": "Locked",
   "status.vaultOpen": "Open",
-  "status.vaultPlain": "Plain",
   "status.vaultSegment": "Vault {vault}",
   "status.whatsappConnectedBody": "Messages arrive through your bridge and sync here.",
   "status.whatsappErrorBody": "The bridge reported an error.",
@@ -2474,7 +2443,6 @@ export const de: Record<TranslationKey, string> = {
   "settings.value.on": "On",
   "settings.value.onDemand": "On demand",
   "settings.value.oneAccount": "1 account",
-  "settings.value.plainStorage": "Plain storage",
   "settings.value.saving": "Saving…",
   "settings.value.schedulerOff": "Scheduler off",
   "settings.value.schedulerOn": "Scheduler on",

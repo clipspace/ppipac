@@ -15,7 +15,7 @@ const user: User = {
   id: "u1",
   username: "alice",
   display_name: null,
-  storage_mode: "plain",
+  storage_mode: "encrypted",
   created_at: "2026-01-01T00:00:00Z",
 };
 

@@ -208,18 +208,24 @@ describe("forgetting account data", () => {
     session.setItem("unrelated", "keep");
     local.setItem("ppipac.search.recent", "[]");
     local.setItem("unrelated", "keep");
-    saveOutboxEntries("u1", [
-      createOutboxEntry({
-        client_id: "c1",
-        temporary_id: "local:c1",
-        chat_id: "chat-1",
-        body: { client_id: "c1", text: "hi" },
-        sender_id: "u1",
-        kind: "text",
-        text: "hi",
-        now: 1_000,
-      }),
-    ]);
+    const outboxKey = new Uint8Array(32).fill(6);
+    saveOutboxEntries(
+      "u1",
+      [
+        createOutboxEntry({
+          client_id: "c1",
+          temporary_id: "local:c1",
+          chat_id: "chat-1",
+          body: { client_id: "c1", text: "hi" },
+          sender_id: "u1",
+          kind: "text",
+          text: "hi",
+          now: 1_000,
+        }),
+      ],
+      { key: outboxKey },
+    );
+    expect(local.getItem("ppipac.outbox.v1.u1")).not.toBeNull();
 
     forgetAccountData("u1");
 
@@ -229,7 +235,8 @@ describe("forgetting account data", () => {
     expect(session.getItem("unrelated")).toBe("keep");
     expect(local.getItem("ppipac.search.recent")).toBeNull();
     expect(local.getItem("unrelated")).toBe("keep");
-    expect(loadOutboxEntries("u1")).toEqual([]);
+    expect(local.getItem("ppipac.outbox.v1.u1")).toBeNull();
+    expect(loadOutboxEntries("u1", { key: outboxKey })).toEqual([]);
   });
 
   it("still clears recent searches when session storage is blocked", () => {

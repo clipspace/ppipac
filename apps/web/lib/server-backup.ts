@@ -1,5 +1,6 @@
 import { formatBytes } from "@/lib/format";
 import type { TranslationKey } from "@/lib/i18n";
+import { isPlainStorageCode } from "@/lib/storage-mode";
 
 export interface ServerBackupFile {
   name: string;
@@ -15,7 +16,6 @@ export interface ServerBackupStatus {
   drive_connected: boolean;
   can_move: boolean;
   vault_locked?: boolean;
-  plain_mode?: boolean;
 }
 
 export interface ServerBackupMoveResult {
@@ -105,9 +105,7 @@ export function parseServerBackupStatus(
   if (typeof record.vault_locked === "boolean") {
     status.vault_locked = record.vault_locked;
   }
-  if (typeof record.plain_mode === "boolean") {
-    status.plain_mode = record.plain_mode;
-  }
+  // A legacy plain_mode field is ignored: all accounts are encrypted.
   return status;
 }
 
@@ -141,8 +139,6 @@ export function parseServerBackupDeleteResult(
 
 const SERVER_BACKUP_ERROR_KEYS: Record<string, TranslationKey> = {
   drive_not_configured: "settings.backupDrive.error.notConfigured",
-  plain_mode_unsupported: "settings.backupDrive.error.plainMode",
-  plain_mode: "settings.backupDrive.error.plainMode",
   drive_not_connected: "settings.backupDrive.error.notConnected",
   vault_locked: "settings.backupDrive.error.locked",
   locked: "settings.backupDrive.error.locked",
@@ -179,6 +175,9 @@ export function serverBackupErrorKey(
   code: string | null | undefined,
 ): TranslationKey {
   const normalized = code?.trim().toLowerCase() ?? "";
+  if (isPlainStorageCode(normalized)) {
+    return "auth.encryptedRequired";
+  }
   if (normalized === "unauthorized") {
     return "settings.backupDrive.error.session";
   }
@@ -252,12 +251,8 @@ export function isExportBlockedByServerBackup(
  */
 export function serverBackupMoveBlockReason(
   status: ServerBackupStatus | null | undefined,
-  options?: { plainMode?: boolean },
 ): TranslationKey | null {
   if (!status || !status.pending) return null;
-  if (status.plain_mode || options?.plainMode) {
-    return "settings.backupDrive.error.plainMode";
-  }
   if (!status.drive_configured) {
     return "settings.backupDrive.error.notConfigured";
   }
@@ -272,9 +267,8 @@ export type ServerBackupMoveMode = "connect" | "move" | "blocked";
 
 export function serverBackupMoveMode(
   status: ServerBackupStatus | null | undefined,
-  options?: { plainMode?: boolean },
 ): ServerBackupMoveMode {
-  if (serverBackupMoveBlockReason(status, options)) return "blocked";
+  if (serverBackupMoveBlockReason(status)) return "blocked";
   if (!status?.drive_connected) return "connect";
   return "move";
 }
@@ -282,14 +276,11 @@ export function serverBackupMoveMode(
 /** Whether a pending backup can be moved without asking the user anything. */
 export function shouldAutoMoveServerBackup(
   status: ServerBackupStatus | null | undefined,
-  options?: { plainMode?: boolean },
 ): boolean {
   return Boolean(
     status?.pending &&
       status.drive_connected &&
       status.can_move &&
-      !status.plain_mode &&
-      !options?.plainMode &&
       !status.vault_locked,
   );
 }

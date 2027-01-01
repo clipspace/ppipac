@@ -86,10 +86,6 @@ export const fr: Record<TranslationKey, string> = {
     "Ce nom d'utilisateur est déjà pris sur ce serveur. Connectez-vous plutôt.",
   "auth.usernameHint":
     "3–64 caractères. Lettres, chiffres, points, tirets et traits de soulignement.",
-  "auth.encryptedModeNote":
-    "Les messages sont chiffrés au repos. Le mot de passe du compte déverrouille le coffre ; il n'y a pas de PIN séparé.",
-  "auth.plainModeNote":
-    "Ce compte stocke les messages sans chiffrement. Toute personne ayant accès aux fichiers du serveur peut les lire.",
   "auth.signInAgainVault":
     "Reconnectez-vous pour récupérer votre coffre.",
   "auth.noVaultInTab":
@@ -112,6 +108,8 @@ export const fr: Record<TranslationKey, string> = {
   "auth.badCredentials":
     "Le nom d'utilisateur ou le mot de passe ne correspond pas.",
   "auth.genericError": "Cela n'a pas fonctionné. Réessayez.",
+  "auth.encryptedRequired":
+    "Encrypted storage is required. This account still uses legacy plain storage; migrate it, then sign in again.",
   "auth.sessionEnded": "Votre session a pris fin. Reconnectez-vous.",
   "auth.vaultLockedNotice":
     "Le coffre est verrouillé. Déverrouillez-le pour lire et envoyer des messages.",
@@ -120,19 +118,7 @@ export const fr: Record<TranslationKey, string> = {
   "auth.checkingServer": "Vérification du serveur…",
   "auth.alreadySetUp":
     "Ce serveur est déjà configuré. Redirection vers la connexion…",
-  "auth.storageQuestion": "Choisissez comment ce serveur stocke les messages.",
-  "auth.storageExplain":
-    "Le mode chiffré protège le contenu stocké. Le mode non chiffré le stocke sans protection.",
-  "auth.storageEncryptedAtRest": "Chiffré au repos",
-  "auth.storageEncryptedHint":
-    "Le mot de passe du compte dérive la clé sur cet appareil. Il n'y a pas de PIN séparé ni de récupération en cas d'oubli.",
-  "auth.storagePlainOption": "Non chiffré",
-  "auth.storagePlainHint":
-    "Toute personne pouvant lire les fichiers du serveur peut lire vos messages. Rien n'est verrouillé.",
-  "auth.storageHeading": "Stockage",
   "auth.encrypted": "Chiffré",
-  "auth.plain": "Non chiffré",
-
   "nav.conversations": "Conversations",
   "nav.sources": "Sources",
   "nav.later": "Plus tard",
@@ -278,15 +264,10 @@ export const fr: Record<TranslationKey, string> = {
     "Quiconque vole le coffre peut tester un mot de passe faible hors ligne. Un mot de passe plus long ou quelques mots sans rapport est plus sûr.",
   "settings.noPasswordRecovery":
     "Il n'y a pas de récupération de mot de passe. Le perdre, c'est perdre le contenu chiffré.",
-  "settings.plainTitle": "Ce compte stocke les messages sans chiffrement.",
-  "settings.plainBody":
-    "Toute personne pouvant lire les fichiers du serveur peut lire vos messages et médias. C'était un choix explicite à l'inscription, pas un pis-aller.",
   "settings.vaultLockedBody":
     "Le coffre est verrouillé. La lecture et l'envoi restent indisponibles jusqu'à ce que vous le déverrouilliez avec votre mot de passe.",
   "settings.vaultUnlockedBody":
     "Le coffre est déverrouillé. Le verrouillage supprime immédiatement la clé du serveur ; le contenu en attente devient illisible jusqu'au prochain déverrouillage.",
-  "settings.vaultPlainBody":
-    "Les comptes en mode non chiffré sont toujours déverrouillés. Il n'y a pas de clé de coffre à supprimer.",
   "settings.autoLockNote":
     "Après ce nombre de minutes sans activité, le coffre se verrouille sur le serveur et dans les clients web, mobile et bureau. 0 désactive le verrouillage d'inactivité ; le bouton de verrouillage verrouille toujours immédiatement.",
   "settings.legalAndSource": "Mentions légales et source",
@@ -617,8 +598,6 @@ export const fr: Record<TranslationKey, string> = {
   "settings.backupDrive.loadError": "Impossible de charger l'état de la sauvegarde Google Drive.",
   "settings.backupDrive.notConfiguredTitle": "La sauvegarde Google Drive n'est pas encore configurée sur le serveur",
   "settings.backupDrive.notConfiguredBody": "Un administrateur doit enregistrer une application OAuth Google et définir GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET et BACKUP_TOKEN_KEY sur le serveur avant que vous puissiez connecter Drive. GOOGLE_REDIRECT_URI est facultatif et pointe par défaut vers l'URL /api/v1/backup/drive/callback du serveur.",
-  "settings.backupDrive.plainTitle": "Les sauvegardes chiffrées nécessitent un coffre chiffré",
-  "settings.backupDrive.plainBody": "Ce compte utilise un stockage non chiffré, la sauvegarde Google Drive n'est donc pas disponible. Les sauvegardes chiffrées exigent un compte doté d'un coffre chiffré.",
   "settings.backupDrive.lockedNote": "Déverrouillez le coffre ppipac pour lancer une sauvegarde maintenant. Les sauvegardes automatiques reprennent aussi après le déverrouillage.",
   "settings.backupDrive.connect": "Connecter Google Drive",
   "settings.backupDrive.connecting": "Ouverture de Google…",
@@ -702,7 +681,6 @@ export const fr: Record<TranslationKey, string> = {
   "settings.backupDrive.loadBackupsError": "Impossible de charger les sauvegardes depuis Google Drive.",
   "settings.backupDrive.noBackups": "Aucune sauvegarde dans votre Google Drive pour l'instant.",
   "settings.backupDrive.error.notConfigured": "La sauvegarde Google Drive n'est pas encore configurée sur ce serveur.",
-  "settings.backupDrive.error.plainMode": "La sauvegarde Google Drive n'est disponible que pour les coffres chiffrés.",
   "settings.backupDrive.error.reconnect": "Google Drive doit être reconnecté. Reconnectez Google Drive.",
   "settings.backupDrive.error.locked": "Déverrouillez d'abord le coffre ppipac, puis réessayez la sauvegarde.",
   "settings.backupDrive.error.notConnected": "Connectez d'abord Google Drive.",
@@ -1050,7 +1028,6 @@ export const fr: Record<TranslationKey, string> = {
   "auth.quickPin": "Quick PIN",
   "auth.registerEncryptedNote": "Encrypted on your server. The password unlocks it.",
   "auth.registerLede": "One password for sign-in and the vault.",
-  "auth.registerPlainNote": "Unencrypted. Anyone with the server files can read it.",
   "auth.savedKeyRejected": "The server did not accept the saved key. Unlock with your password.",
   "auth.serverDidNotAnswer": "Server did not answer.",
   "auth.serverKeyRejected": "The server did not accept that key.",
@@ -1099,7 +1076,6 @@ export const fr: Record<TranslationKey, string> = {
   "backup.server.error.generic": "Something went wrong with the server backup. Try again.",
   "backup.server.error.noPending": "There is no server backup left to move.",
   "backup.server.error.offline": "The server cannot be reached. Check your connection and try again.",
-  "backup.server.error.plainMode": "Google Drive backup is only available for encrypted vaults. This server backup can only be deleted.",
   "backup.server.error.session": "Your session has ended. Sign in again.",
   "backup.server.error.uploadFailed": "The backup could not be uploaded to Google Drive. Nothing was deleted; try again.",
   "backup.server.error.vaultLocked": "Unlock the ppipac vault first, then try again.",
@@ -1509,8 +1485,6 @@ export const fr: Record<TranslationKey, string> = {
   "details.ownWallpaper": "This chat uses its own image.",
   "details.phoneInvalid": "Enter a phone number with the country code.",
   "details.pin": "Pin",
-  "details.plainStorage": "Plain storage",
-  "details.plainWarning": "Anyone who can read the server files can read these messages.",
   "details.remove": "Remove",
   "details.removeMemberBody": "They lose access to this group's new messages. You can add them back later.",
   "details.removeMemberTitle": "Remove {name}?",
@@ -1549,7 +1523,6 @@ export const fr: Record<TranslationKey, string> = {
   "err.loginUnsupported": "This source does not support an interactive login.",
   "err.noServerConfigured": "No server is configured.",
   "err.noSessionToken": "No session token",
-  "err.plainModeUnsupported": "Bridge accounts need encrypted storage. This account is in plain mode.",
   "err.pollClosed": "That poll is closed.",
   "err.requestFailed": "The request failed.",
   "err.sessionEnded": "Your session has ended. Sign in again.",
@@ -2182,8 +2155,6 @@ export const fr: Record<TranslationKey, string> = {
   "settings.account.pinLengthError": "Use 4 to 12 digits.",
   "settings.account.pinMismatch": "The two PINs do not match.",
   "settings.account.pinSaveFailed": "The quick PIN could not be saved.",
-  "settings.account.plainNotice": "Plain mode is a deliberate choice. Moving to encrypted storage is not offered in this build.",
-  "settings.account.plainWarning": "Anyone who can read the server files can read your messages.",
   "settings.account.quickChecking": "Checking this device…",
   "settings.account.quickPasswordEveryLock": "The account password is needed after every lock.",
   "settings.account.quickPin": "Quick PIN",
@@ -2364,7 +2335,6 @@ export const fr: Record<TranslationKey, string> = {
   "status.lockedBody": "Locked. Unlock to read and send messages.",
   "status.locking": "Locking…",
   "status.manageAccounts": "Manage accounts & sources",
-  "status.plainBody": "Messages are stored without encryption. Anyone who can read the server files can read them.",
   "status.signedInAs": "Signed in as {username}",
   "status.sourcesConnected": "{connected} of {total} connected",
   "status.stateConnected": "Connected",
@@ -2386,7 +2356,6 @@ export const fr: Record<TranslationKey, string> = {
   "status.vault": "Vault",
   "status.vaultLocked": "Locked",
   "status.vaultOpen": "Open",
-  "status.vaultPlain": "Plain",
   "status.vaultSegment": "Vault {vault}",
   "status.whatsappConnectedBody": "Messages arrive through your bridge and sync here.",
   "status.whatsappErrorBody": "The bridge reported an error.",
@@ -2479,7 +2448,6 @@ export const fr: Record<TranslationKey, string> = {
   "settings.value.on": "On",
   "settings.value.onDemand": "On demand",
   "settings.value.oneAccount": "1 account",
-  "settings.value.plainStorage": "Plain storage",
   "settings.value.saving": "Saving…",
   "settings.value.schedulerOff": "Scheduler off",
   "settings.value.schedulerOn": "Scheduler on",

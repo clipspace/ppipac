@@ -2,6 +2,7 @@ import { apiErrorCode, isApiError } from "@/lib/api";
 import { formatDriveSize } from "@/lib/drive-media";
 import { formatBytes, formatFullTimestamp } from "@/lib/format";
 import type { TranslationKey } from "@/lib/i18n";
+import { isPlainStorageCode } from "@/lib/storage-mode";
 
 export { isReconnectCode } from "@/lib/drive-media";
 
@@ -137,7 +138,6 @@ export function driveErrorCode(error: unknown): string | null {
 
 const DRIVE_ERROR_KEYS: Record<string, TranslationKey> = {
   drive_not_configured: "settings.backupDrive.error.notConfigured",
-  plain_mode_unsupported: "settings.backupDrive.error.plainMode",
   reconnect_required: "settings.backupDrive.error.reconnect",
   google_reconnect_required: "settings.backupDrive.error.reconnect",
   invalid_grant: "settings.backupDrive.error.reconnect",
@@ -158,6 +158,9 @@ const DRIVE_ERROR_KEYS: Record<string, TranslationKey> = {
 
 export function driveErrorKey(code: string | null | undefined): TranslationKey {
   const normalized = code?.trim().toLowerCase() ?? "";
+  if (isPlainStorageCode(normalized)) {
+    return "auth.encryptedRequired";
+  }
   return (
     DRIVE_ERROR_KEYS[normalized] ?? "settings.backupDrive.error.generic"
   );

@@ -273,10 +273,9 @@ export function driveNeedsReconnect(
  */
 export function shouldShowDriveCard(
   status: DriveStatus | null | undefined,
-  context: { storageMode: string | null; dismissedThisSession: boolean },
+  context: { dismissedThisSession: boolean },
 ): boolean {
   if (!status || context.dismissedThisSession) return false;
-  if (context.storageMode === "plain") return false;
   return (
     status.configured &&
     !status.connected &&

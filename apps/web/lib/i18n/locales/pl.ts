@@ -83,10 +83,6 @@ export const pl: Record<TranslationKey, string> = {
     "Ta nazwa użytkownika jest już zajęta na tym serwerze. Zaloguj się.",
   "auth.usernameHint":
     "3–64 znaki. Litery, cyfry, kropki, myślniki i podkreślenia.",
-  "auth.encryptedModeNote":
-    "Wiadomości są szyfrowane w spoczynku. Hasło konta odblokowuje skarbiec; nie ma osobnego PIN-u.",
-  "auth.plainModeNote":
-    "To konto przechowuje wiadomości bez szyfrowania. Każdy z dostępem do plików serwera może je przeczytać.",
   "auth.signInAgainVault": "Zaloguj się ponownie, aby pobrać skarbiec.",
   "auth.noVaultInTab":
     "Ta karta nie ma skarbca do odblokowania. Zaloguj się ponownie.",
@@ -107,6 +103,8 @@ export const pl: Record<TranslationKey, string> = {
   "common.hide": "Ukryj",
   "auth.badCredentials": "Nazwa użytkownika lub hasło nie pasują.",
   "auth.genericError": "To nie zadziałało. Spróbuj ponownie.",
+  "auth.encryptedRequired":
+    "Encrypted storage is required. This account still uses legacy plain storage; migrate it, then sign in again.",
   "auth.sessionEnded": "Sesja wygasła. Zaloguj się ponownie.",
   "auth.vaultLockedNotice":
     "Skarbiec jest zablokowany. Odblokuj go, aby czytać i wysyłać wiadomości.",
@@ -115,19 +113,7 @@ export const pl: Record<TranslationKey, string> = {
   "auth.checkingServer": "Sprawdzanie serwera…",
   "auth.alreadySetUp":
     "Serwer jest już skonfigurowany. Przenosimy Cię do logowania…",
-  "auth.storageQuestion": "Wybierz, jak ten serwer przechowuje wiadomości.",
-  "auth.storageExplain":
-    "Tryb szyfrowany chroni zapisane treści. Tryb niezaszyfrowany zapisuje je bez ochrony.",
-  "auth.storageEncryptedAtRest": "Zaszyfrowane w spoczynku",
-  "auth.storageEncryptedHint":
-    "Hasło konta wyprowadza klucz na tym urządzeniu. Nie ma osobnego PIN-u ani odzyskiwania, jeśli je zapomnisz.",
-  "auth.storagePlainOption": "Niezaszyfrowane",
-  "auth.storagePlainHint":
-    "Każdy, kto może czytać pliki serwera, może czytać Twoje wiadomości. Nic nie jest zablokowane.",
-  "auth.storageHeading": "Pamięć",
   "auth.encrypted": "Zaszyfrowane",
-  "auth.plain": "Niezaszyfrowane",
-
   "nav.conversations": "Rozmowy",
   "nav.sources": "Źródła",
   "nav.later": "Później",
@@ -274,15 +260,10 @@ export const pl: Record<TranslationKey, string> = {
     "Kto ukradnie skarbiec, może offline zgadywać słabe hasło. Dłuższe hasło lub kilka niepowiązanych słów jest bezpieczniejsze.",
   "settings.noPasswordRecovery":
     "Nie ma odzyskiwania hasła. Utrata hasła oznacza utratę zaszyfrowanej treści.",
-  "settings.plainTitle": "To konto przechowuje wiadomości bez szyfrowania.",
-  "settings.plainBody":
-    "Każdy, kto może czytać pliki serwera, może czytać Twoje wiadomości i multimedia. Był to świadomy wybór przy rejestracji, nie rozwiązanie zastępcze.",
   "settings.vaultLockedBody":
     "Skarbiec jest zablokowany. Odczyt i wysyłanie pozostają niedostępne, dopóki nie odblokujesz go hasłem.",
   "settings.vaultUnlockedBody":
     "Skarbiec jest odblokowany. Zablokowanie natychmiast odrzuca klucz serwera; oczekująca treść staje się nieczytelna do następnego odblokowania.",
-  "settings.vaultPlainBody":
-    "Konta w trybie niezaszyfrowanym są zawsze odblokowane. Nie ma klucza skarbca do odrzucenia.",
   "settings.autoLockNote":
     "Po tylu minutach bezczynności sejf zablokuje się na serwerze oraz w klientach web, mobilnym i desktopowym. 0 wyłącza blokadę bezczynności; przycisk blokady nadal blokuje od razu.",
   "settings.legalAndSource": "Informacje prawne i źródło",
@@ -610,8 +591,6 @@ export const pl: Record<TranslationKey, string> = {
   "settings.backupDrive.loadError": "Nie udało się wczytać stanu kopii zapasowej w Google Drive.",
   "settings.backupDrive.notConfiguredTitle": "Kopia zapasowa w Google Drive nie jest jeszcze skonfigurowana na serwerze",
   "settings.backupDrive.notConfiguredBody": "Administrator musi zarejestrować aplikację Google OAuth i ustawić na serwerze GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET i BACKUP_TOKEN_KEY, zanim połączysz Drive. GOOGLE_REDIRECT_URI jest opcjonalny i domyślnie wskazuje adres URL /api/v1/backup/drive/callback serwera.",
-  "settings.backupDrive.plainTitle": "Zaszyfrowane kopie zapasowe wymagają zaszyfrowanego skarbca",
-  "settings.backupDrive.plainBody": "To konto używa niezaszyfrowanej pamięci, więc kopia zapasowa w Google Drive jest niedostępna. Zaszyfrowane kopie zapasowe wymagają konta z zaszyfrowanym skarbcem.",
   "settings.backupDrive.lockedNote": "Odblokuj skarbiec ppipac, aby utworzyć kopię zapasową teraz. Automatyczne kopie zapasowe wznowią się po odblokowaniu.",
   "settings.backupDrive.connect": "Połącz Google Drive",
   "settings.backupDrive.connecting": "Otwieranie Google…",
@@ -695,7 +674,6 @@ export const pl: Record<TranslationKey, string> = {
   "settings.backupDrive.loadBackupsError": "Nie udało się wczytać kopii zapasowych z Google Drive.",
   "settings.backupDrive.noBackups": "W Twoim Google Drive nie ma jeszcze żadnych kopii zapasowych.",
   "settings.backupDrive.error.notConfigured": "Kopia zapasowa w Google Drive nie jest jeszcze skonfigurowana na tym serwerze.",
-  "settings.backupDrive.error.plainMode": "Kopia zapasowa w Google Drive jest dostępna tylko dla zaszyfrowanych skarbców.",
   "settings.backupDrive.error.reconnect": "Google Drive trzeba połączyć ponownie. Połącz Google Drive jeszcze raz.",
   "settings.backupDrive.error.locked": "Najpierw odblokuj skarbiec ppipac, a potem spróbuj ponownie utworzyć kopię zapasową.",
   "settings.backupDrive.error.notConnected": "Najpierw połącz Google Drive.",
@@ -1043,7 +1021,6 @@ export const pl: Record<TranslationKey, string> = {
   "auth.quickPin": "Quick PIN",
   "auth.registerEncryptedNote": "Encrypted on your server. The password unlocks it.",
   "auth.registerLede": "One password for sign-in and the vault.",
-  "auth.registerPlainNote": "Unencrypted. Anyone with the server files can read it.",
   "auth.savedKeyRejected": "The server did not accept the saved key. Unlock with your password.",
   "auth.serverDidNotAnswer": "Server did not answer.",
   "auth.serverKeyRejected": "The server did not accept that key.",
@@ -1092,7 +1069,6 @@ export const pl: Record<TranslationKey, string> = {
   "backup.server.error.generic": "Something went wrong with the server backup. Try again.",
   "backup.server.error.noPending": "There is no server backup left to move.",
   "backup.server.error.offline": "The server cannot be reached. Check your connection and try again.",
-  "backup.server.error.plainMode": "Google Drive backup is only available for encrypted vaults. This server backup can only be deleted.",
   "backup.server.error.session": "Your session has ended. Sign in again.",
   "backup.server.error.uploadFailed": "The backup could not be uploaded to Google Drive. Nothing was deleted; try again.",
   "backup.server.error.vaultLocked": "Unlock the ppipac vault first, then try again.",
@@ -1502,8 +1478,6 @@ export const pl: Record<TranslationKey, string> = {
   "details.ownWallpaper": "This chat uses its own image.",
   "details.phoneInvalid": "Enter a phone number with the country code.",
   "details.pin": "Pin",
-  "details.plainStorage": "Plain storage",
-  "details.plainWarning": "Anyone who can read the server files can read these messages.",
   "details.remove": "Remove",
   "details.removeMemberBody": "They lose access to this group's new messages. You can add them back later.",
   "details.removeMemberTitle": "Remove {name}?",
@@ -1542,7 +1516,6 @@ export const pl: Record<TranslationKey, string> = {
   "err.loginUnsupported": "This source does not support an interactive login.",
   "err.noServerConfigured": "No server is configured.",
   "err.noSessionToken": "No session token",
-  "err.plainModeUnsupported": "Bridge accounts need encrypted storage. This account is in plain mode.",
   "err.pollClosed": "That poll is closed.",
   "err.requestFailed": "The request failed.",
   "err.sessionEnded": "Your session has ended. Sign in again.",
@@ -2175,8 +2148,6 @@ export const pl: Record<TranslationKey, string> = {
   "settings.account.pinLengthError": "Use 4 to 12 digits.",
   "settings.account.pinMismatch": "The two PINs do not match.",
   "settings.account.pinSaveFailed": "The quick PIN could not be saved.",
-  "settings.account.plainNotice": "Plain mode is a deliberate choice. Moving to encrypted storage is not offered in this build.",
-  "settings.account.plainWarning": "Anyone who can read the server files can read your messages.",
   "settings.account.quickChecking": "Checking this device…",
   "settings.account.quickPasswordEveryLock": "The account password is needed after every lock.",
   "settings.account.quickPin": "Quick PIN",
@@ -2357,7 +2328,6 @@ export const pl: Record<TranslationKey, string> = {
   "status.lockedBody": "Locked. Unlock to read and send messages.",
   "status.locking": "Locking…",
   "status.manageAccounts": "Manage accounts & sources",
-  "status.plainBody": "Messages are stored without encryption. Anyone who can read the server files can read them.",
   "status.signedInAs": "Signed in as {username}",
   "status.sourcesConnected": "{connected} of {total} connected",
   "status.stateConnected": "Connected",
@@ -2379,7 +2349,6 @@ export const pl: Record<TranslationKey, string> = {
   "status.vault": "Vault",
   "status.vaultLocked": "Locked",
   "status.vaultOpen": "Open",
-  "status.vaultPlain": "Plain",
   "status.vaultSegment": "Vault {vault}",
   "status.whatsappConnectedBody": "Messages arrive through your bridge and sync here.",
   "status.whatsappErrorBody": "The bridge reported an error.",
@@ -2472,7 +2441,6 @@ export const pl: Record<TranslationKey, string> = {
   "settings.value.on": "On",
   "settings.value.onDemand": "On demand",
   "settings.value.oneAccount": "1 account",
-  "settings.value.plainStorage": "Plain storage",
   "settings.value.saving": "Saving…",
   "settings.value.schedulerOff": "Scheduler off",
   "settings.value.schedulerOn": "Scheduler on",

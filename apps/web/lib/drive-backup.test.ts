@@ -114,8 +114,9 @@ describe("Drive error mappings", () => {
       "settings.backupDrive.error.notConfigured",
     );
     expect(driveErrorKey("plain_mode_unsupported")).toBe(
-      "settings.backupDrive.error.plainMode",
+      "auth.encryptedRequired",
     );
+    expect(driveErrorKey("encrypted_required")).toBe("auth.encryptedRequired");
     expect(driveErrorKey("reconnect_required")).toBe(
       "settings.backupDrive.error.reconnect",
     );

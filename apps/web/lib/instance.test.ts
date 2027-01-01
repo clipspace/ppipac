@@ -215,7 +215,7 @@ describe("userRole", () => {
   const base = {
     id: "usr_1",
     username: "alice",
-    storage_mode: "plain" as const,
+    storage_mode: "encrypted" as const,
     created_at: "2026-01-01T00:00:00Z",
   };
 
@@ -238,10 +238,9 @@ describe("validateSetupForm", () => {
     username: "owner",
     password: "password123",
     passwordConfirm: "password123",
-    mode: "plain" as const,
   };
 
-  it("accepts a valid plain setup", () => {
+  it("accepts a valid encrypted setup", () => {
     expect(validateSetupForm(base)).toBeNull();
   });
 
@@ -255,7 +254,6 @@ describe("validateSetupForm", () => {
     expect(
       validateSetupForm({
         ...base,
-        mode: "encrypted",
         pin: "correct horse battery",
         pinConfirm: "correct horse battery",
       }),
@@ -280,15 +278,14 @@ describe("validateSetupForm", () => {
     ).toMatchObject({ field: "passwordConfirm" });
   });
 
-  it("accepts an encrypted setup that uses the account password", () => {
-    expect(validateSetupForm({ ...base, mode: "encrypted" })).toBeNull();
+  it("has no plain mode field", () => {
+    expect("mode" in base).toBe(false);
   });
 
   it("still validates a PIN when one is supplied", () => {
     expect(
       validateSetupForm({
         ...base,
-        mode: "encrypted",
         pin: "123",
         pinConfirm: "123",
       }),
@@ -297,7 +294,6 @@ describe("validateSetupForm", () => {
     expect(
       validateSetupForm({
         ...base,
-        mode: "encrypted",
         pin: "correct horse battery",
         pinConfirm: "something else",
       }),
@@ -311,5 +307,18 @@ describe("setupErrorMessage", () => {
     expect(setupErrorMessage({ code: "conflict" })).toContain("already set up");
     expect(setupErrorMessage(new Error("boom"))).toBe("boom");
     expect(setupErrorMessage({})).toContain("could not be set up");
+  });
+
+  it("maps encrypted-required and legacy plain errors to migration guidance", () => {
+    for (const code of [
+      "encrypted_required",
+      "plain_mode",
+      "plain_mode_unsupported",
+      "vault_migration_required",
+    ]) {
+      expect(setupErrorMessage({ status: 400, code })).toBe(
+        "Encrypted storage is required. This account still uses legacy plain storage; migrate it, then sign in again.",
+      );
+    }
   });
 });

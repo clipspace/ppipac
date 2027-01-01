@@ -82,10 +82,6 @@ export const tr: Record<TranslationKey, string> = {
     "Bu kullanıcı adı bu sunucuda zaten alınmış. Bunun yerine giriş yapın.",
   "auth.usernameHint":
     "3–64 karakter. Harfler, sayılar, nokta, tire ve alt çizgi.",
-  "auth.encryptedModeNote":
-    "Mesajlar durağan halde şifrelenir. Hesap parolanız kasanın kilidini açar; ayrı bir PIN yoktur.",
-  "auth.plainModeNote":
-    "Bu hesap mesajları şifrelemeden saklar. Sunucu dosyalarına erişimi olan herkes bunları okuyabilir.",
   "auth.signInAgainVault": "Kasanızı getirmek için tekrar giriş yapın.",
   "auth.noVaultInTab": "Bu sekmede kilidi açılacak kasa yok. Tekrar giriş yapın.",
   "auth.wrongPin": "Bu PIN kodu kasanın kilidini açmadı.",
@@ -105,6 +101,8 @@ export const tr: Record<TranslationKey, string> = {
   "common.hide": "Gizle",
   "auth.badCredentials": "Kullanıcı adı veya parola eşleşmedi.",
   "auth.genericError": "Bu işe yaramadı. Tekrar deneyin.",
+  "auth.encryptedRequired":
+    "Encrypted storage is required. This account still uses legacy plain storage; migrate it, then sign in again.",
   "auth.sessionEnded": "Oturumunuz sona erdi. Tekrar giriş yapın.",
   "auth.vaultLockedNotice":
     "Kasa kilitli. Mesajları okumak ve göndermek için kilidi açın.",
@@ -113,19 +111,7 @@ export const tr: Record<TranslationKey, string> = {
   "auth.checkingServer": "Bu sunucu denetleniyor…",
   "auth.alreadySetUp":
     "Bu sunucu zaten kurulu. Giriş sayfasına yönlendiriliyorsunuz…",
-  "auth.storageQuestion": "Bu sunucunun mesajları nasıl saklayacağını seçin.",
-  "auth.storageExplain":
-    "Şifreli mod, saklanan içeriği korur. Düz mod içeriği şifrelemeden saklar.",
-  "auth.storageEncryptedAtRest": "Durağan halde şifreli",
-  "auth.storageEncryptedHint":
-    "Hesap parolanız anahtarı bu cihazda türetir. Ayrı bir PIN yoktur ve unutursanız kurtarma yoktur.",
-  "auth.storagePlainOption": "Düz, şifresiz",
-  "auth.storagePlainHint":
-    "Sunucu dosyalarını okuyabilen herkes mesajlarınızı okuyabilir. Hiçbir şey kilitli değildir.",
-  "auth.storageHeading": "Depolama",
   "auth.encrypted": "Şifreli",
-  "auth.plain": "Düz",
-
   "nav.conversations": "Sohbetler",
   "nav.sources": "Kaynaklar",
   "nav.later": "Daha sonra",
@@ -270,16 +256,10 @@ export const tr: Record<TranslationKey, string> = {
     "Kasayı çalan herkes zayıf bir parolayı çevrimdışı tahmin edebilir. Daha uzun bir parola veya ilgisiz birkaç kelime daha güvenlidir.",
   "settings.noPasswordRecovery":
     "Parola kurtarma yoktur. Parolayı kaybetmek şifrelenmiş içeriği kaybetmektir.",
-  "settings.plainTitle":
-    "Bu hesap mesajları şifrelemeden saklar.",
-  "settings.plainBody":
-    "Sunucu dosyalarını okuyabilen herkes mesajlarınızı ve medyanızı okuyabilir. Bu, kayıt sırasında açıkça seçilmiştir; bir yedek seçenek değildir.",
   "settings.vaultLockedBody":
     "Kasa kilitli. Parolanızla kilidi açana kadar okuma ve gönderme kullanılamaz.",
   "settings.vaultUnlockedBody":
     "Kasa açık. Kilitlemek sunucunun anahtarını hemen bırakır; bekleyen içerik bir sonraki kilit açmaya kadar okunamaz hale gelir.",
-  "settings.vaultPlainBody":
-    "Düz mod hesapları her zaman açıktır. Bırakılacak bir kasa anahtarı yoktur.",
   "settings.autoLockNote":
     "Bu kadar dakika etkinlik olmadığında kasa sunucuda ve web, mobil ve masaüstü istemcilerinde kilitlenir. 0, boşta kilidini kapatır; kilitle düğmesi yine de hemen kilitler.",
   "settings.legalAndSource": "Yasal ve kaynak",
@@ -606,8 +586,6 @@ export const tr: Record<TranslationKey, string> = {
   "settings.backupDrive.loadError": "Google Drive yedek durumu yüklenemedi.",
   "settings.backupDrive.notConfiguredTitle": "Google Drive yedeği sunucuda henüz yapılandırılmadı",
   "settings.backupDrive.notConfiguredBody": "Drive'ı bağlamak için bir yöneticinin Google OAuth uygulamasını kaydetmesi ve sunucuda GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET ve BACKUP_TOKEN_KEY değerlerini ayarlaması gerekir. GOOGLE_REDIRECT_URI isteğe bağlıdır ve varsayılan olarak sunucunun /api/v1/backup/drive/callback URL'sini kullanır.",
-  "settings.backupDrive.plainTitle": "Şifreli yedekler şifreli kasa gerektirir",
-  "settings.backupDrive.plainBody": "Bu hesap düz depolama kullanır, bu nedenle Google Drive yedeği kullanılamaz. Şifreli yedekler şifreli kasaya sahip bir hesap gerektirir.",
   "settings.backupDrive.lockedNote": "Şimdi yedeklemek için ppipac kasasının kilidini açın. Otomatik yedekler de kilit açıldıktan sonra devam eder.",
   "settings.backupDrive.connect": "Google Drive'ı bağla",
   "settings.backupDrive.connecting": "Google açılıyor…",
@@ -691,7 +669,6 @@ export const tr: Record<TranslationKey, string> = {
   "settings.backupDrive.loadBackupsError": "Google Drive'daki yedekler yüklenemedi.",
   "settings.backupDrive.noBackups": "Google Drive'ınızda henüz yedek yok.",
   "settings.backupDrive.error.notConfigured": "Google Drive yedeği bu sunucuda henüz yapılandırılmadı.",
-  "settings.backupDrive.error.plainMode": "Google Drive yedeği yalnızca şifreli kasalar için kullanılabilir.",
   "settings.backupDrive.error.reconnect": "Google Drive'ın yeniden bağlanması gerekiyor. Google Drive'ı tekrar bağlayın.",
   "settings.backupDrive.error.locked": "Önce ppipac kasasının kilidini açın, sonra yedeği tekrar deneyin.",
   "settings.backupDrive.error.notConnected": "Önce Google Drive'ı bağlayın.",
@@ -1039,7 +1016,6 @@ export const tr: Record<TranslationKey, string> = {
   "auth.quickPin": "Quick PIN",
   "auth.registerEncryptedNote": "Encrypted on your server. The password unlocks it.",
   "auth.registerLede": "One password for sign-in and the vault.",
-  "auth.registerPlainNote": "Unencrypted. Anyone with the server files can read it.",
   "auth.savedKeyRejected": "The server did not accept the saved key. Unlock with your password.",
   "auth.serverDidNotAnswer": "Server did not answer.",
   "auth.serverKeyRejected": "The server did not accept that key.",
@@ -1088,7 +1064,6 @@ export const tr: Record<TranslationKey, string> = {
   "backup.server.error.generic": "Something went wrong with the server backup. Try again.",
   "backup.server.error.noPending": "There is no server backup left to move.",
   "backup.server.error.offline": "The server cannot be reached. Check your connection and try again.",
-  "backup.server.error.plainMode": "Google Drive backup is only available for encrypted vaults. This server backup can only be deleted.",
   "backup.server.error.session": "Your session has ended. Sign in again.",
   "backup.server.error.uploadFailed": "The backup could not be uploaded to Google Drive. Nothing was deleted; try again.",
   "backup.server.error.vaultLocked": "Unlock the ppipac vault first, then try again.",
@@ -1498,8 +1473,6 @@ export const tr: Record<TranslationKey, string> = {
   "details.ownWallpaper": "This chat uses its own image.",
   "details.phoneInvalid": "Enter a phone number with the country code.",
   "details.pin": "Pin",
-  "details.plainStorage": "Plain storage",
-  "details.plainWarning": "Anyone who can read the server files can read these messages.",
   "details.remove": "Remove",
   "details.removeMemberBody": "They lose access to this group's new messages. You can add them back later.",
   "details.removeMemberTitle": "Remove {name}?",
@@ -1538,7 +1511,6 @@ export const tr: Record<TranslationKey, string> = {
   "err.loginUnsupported": "This source does not support an interactive login.",
   "err.noServerConfigured": "No server is configured.",
   "err.noSessionToken": "No session token",
-  "err.plainModeUnsupported": "Bridge accounts need encrypted storage. This account is in plain mode.",
   "err.pollClosed": "That poll is closed.",
   "err.requestFailed": "The request failed.",
   "err.sessionEnded": "Your session has ended. Sign in again.",
@@ -2171,8 +2143,6 @@ export const tr: Record<TranslationKey, string> = {
   "settings.account.pinLengthError": "Use 4 to 12 digits.",
   "settings.account.pinMismatch": "The two PINs do not match.",
   "settings.account.pinSaveFailed": "The quick PIN could not be saved.",
-  "settings.account.plainNotice": "Plain mode is a deliberate choice. Moving to encrypted storage is not offered in this build.",
-  "settings.account.plainWarning": "Anyone who can read the server files can read your messages.",
   "settings.account.quickChecking": "Checking this device…",
   "settings.account.quickPasswordEveryLock": "The account password is needed after every lock.",
   "settings.account.quickPin": "Quick PIN",
@@ -2353,7 +2323,6 @@ export const tr: Record<TranslationKey, string> = {
   "status.lockedBody": "Locked. Unlock to read and send messages.",
   "status.locking": "Locking…",
   "status.manageAccounts": "Manage accounts & sources",
-  "status.plainBody": "Messages are stored without encryption. Anyone who can read the server files can read them.",
   "status.signedInAs": "Signed in as {username}",
   "status.sourcesConnected": "{connected} of {total} connected",
   "status.stateConnected": "Connected",
@@ -2375,7 +2344,6 @@ export const tr: Record<TranslationKey, string> = {
   "status.vault": "Vault",
   "status.vaultLocked": "Locked",
   "status.vaultOpen": "Open",
-  "status.vaultPlain": "Plain",
   "status.vaultSegment": "Vault {vault}",
   "status.whatsappConnectedBody": "Messages arrive through your bridge and sync here.",
   "status.whatsappErrorBody": "The bridge reported an error.",
@@ -2468,7 +2436,6 @@ export const tr: Record<TranslationKey, string> = {
   "settings.value.on": "On",
   "settings.value.onDemand": "On demand",
   "settings.value.oneAccount": "1 account",
-  "settings.value.plainStorage": "Plain storage",
   "settings.value.saving": "Saving…",
   "settings.value.schedulerOff": "Scheduler off",
   "settings.value.schedulerOn": "Scheduler on",

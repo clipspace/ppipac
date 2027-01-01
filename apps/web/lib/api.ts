@@ -132,6 +132,11 @@ import {
 } from "@/lib/server-backup";
 import { sanitizeWaveformPeaks } from "@/lib/recorder";
 import { parseTranscriptResponse, type MessageTranscript } from "@/lib/media";
+import {
+  ENCRYPTED_STORAGE_REQUIRED_MESSAGE,
+  isPlainStorageCode,
+  payloadHasPlainStorage,
+} from "@/lib/storage-mode";
 
 /**
  * API origin. Empty means "same origin as the web app", which is how a
@@ -203,6 +208,9 @@ export class ApiError extends Error {
 
   /** A short line suitable for inline UI copy. */
   get displayMessage(): string {
+    if (isPlainStorageCode(this.code)) {
+      return ENCRYPTED_STORAGE_REQUIRED_MESSAGE;
+    }
     if (this.code === "unsupported_capability") {
       return "This source does not support that action.";
     }
@@ -501,7 +509,17 @@ async function requestOnce<T>(
   if (!contentType.includes("application/json")) {
     return undefined as T;
   }
-  return (await response.json()) as T;
+  const data: unknown = await response.json();
+  // A server or account still speaking the removed plain mode must never
+  // enter the client: refuse the payload before typed decoding can see it.
+  if (payloadHasPlainStorage(data)) {
+    throw new ApiError(
+      400,
+      "encrypted_storage_required",
+      ENCRYPTED_STORAGE_REQUIRED_MESSAGE,
+    );
+  }
+  return data as T;
 }
 
 /* ------------------------------------------------------------------------- */

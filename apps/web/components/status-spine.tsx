@@ -166,7 +166,7 @@ function syncCircuitState(connection: RealtimeConnection): {
 }
 
 function useCircuits({ onLock }: { onLock: () => void }): Circuit[] {
-  const { locked, storageMode } = useAuth();
+  const { locked } = useAuth();
   const { connection, bridgeStatus, retryNow } = useRealtime();
   const { accounts, accountsAvailable } = useConnections();
   const router = useRouter();
@@ -180,18 +180,12 @@ function useCircuits({ onLock }: { onLock: () => void }): Circuit[] {
     {
       key: "vault",
       name: "Vault",
-      state: storageMode === "plain" ? "Plain" : locked ? "Locked" : "Unlocked",
-      node: storageMode === "plain" ? "off" : locked ? "off" : "on",
-      action:
-        storageMode === "plain"
-          ? "Storage settings"
-          : locked
-            ? "Unlock"
-            : "Lock now",
+      state: locked ? "Locked" : "Unlocked",
+      node: locked ? "off" : "on",
+      action: locked ? "Unlock" : "Lock now",
       icon: <LockIcon className="h-[18px] w-[18px]" />,
       onAction: () => {
-        if (storageMode === "plain") router.push("/app/settings");
-        else if (locked) router.push("/unlock");
+        if (locked) router.push("/unlock");
         else onLock();
       },
     },
@@ -380,14 +374,12 @@ export function StatusSheet({
   /** Optional sheet heading (the mobile Account dock opens it as "Account"). */
   title?: string;
 }) {
-  const { user, locked, storageMode } = useAuth();
+  const { user, locked } = useAuth();
   const { t } = useI18n();
   const circuits = useCircuits({ onLock });
   const vaultNote = locked
     ? t("status.lockedBody")
-    : storageMode === "plain"
-      ? t("status.plainBody")
-      : t("status.unlockedBody");
+    : t("status.unlockedBody");
 
   return (
     <Modal

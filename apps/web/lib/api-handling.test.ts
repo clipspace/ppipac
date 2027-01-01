@@ -89,6 +89,62 @@ describe("api response handling", () => {
     });
   });
 
+  it("refuses legacy plain-storage responses with migration guidance", async () => {
+    setApiToken("legacy-token");
+    for (const payload of [
+      {
+        user: {
+          id: "u1",
+          username: "alice",
+          storage_mode: "plain",
+          created_at: "2026-01-01T00:00:00Z",
+        },
+        token: "legacy-token",
+        vault: { version: 1, mode: "plain" },
+      },
+      {
+        user: {
+          id: "u1",
+          username: "alice",
+          storage_mode: "encrypted",
+          created_at: "2026-01-01T00:00:00Z",
+        },
+        token: "legacy-token",
+        vault: { version: 1, mode: "plain" },
+      },
+    ]) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () =>
+          new Response(JSON.stringify(payload), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+        ),
+      );
+      const error = await api.session().catch((cause: unknown) => cause);
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).code).toBe("encrypted_storage_required");
+      expect((error as ApiError).displayMessage).toContain(
+        "Encrypted storage is required",
+      );
+    }
+  });
+
+  it("maps the server's encrypted_required error to friendly copy", async () => {
+    setApiToken("token");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonError(400, "encrypted_required", "encrypted required")),
+    );
+    const error = await api.listChats().catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).code).toBe("encrypted_required");
+    expect((error as ApiError).displayMessage).toContain(
+      "Encrypted storage is required",
+    );
+  });
+
   it("surfaces 410 from a media download", async () => {
     setApiToken("token");
     vi.stubGlobal(
