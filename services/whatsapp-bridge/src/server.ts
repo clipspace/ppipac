@@ -35,6 +35,7 @@ import {
   type ReadRequest,
   type SendMediaInput,
   type SendPollInput,
+  type SendReplySnapshot,
   type SendRequest,
   type StartSessionRequest,
   type TypingRequest,
@@ -589,10 +590,46 @@ function parseSendRequest(body: unknown): SendRequest {
   if (text === null && media === null && poll === null) {
     throw new BadRequestError("text, media, or poll is required");
   }
+  const replyToChatRemoteId = optionalAliasedString(
+    record,
+    ["reply_to_chat_remote_id", "replyToChatRemoteId", "reply_to_chat_jid", "replyToChatJid"],
+    256,
+  );
+  const replyToParticipant = optionalAliasedString(
+    record,
+    [
+      "reply_to_participant",
+      "replyToParticipant",
+      "reply_to_participant_remote_id",
+      "replyToParticipantRemoteId",
+    ],
+    256,
+  );
+  const replyToSnapshot = parseSendReplySnapshot(
+    firstAliasedValue(record, ["reply_to_snapshot", "replyToSnapshot"]),
+  );
+  const replyToFromMe = optionalAliasedBoolean(record, [
+    "reply_to_from_me",
+    "replyToFromMe",
+  ]);
   return {
     remote_id: requireString(record, "remote_id", 256),
     text,
-    reply_to_remote_id: optionalString(record, "reply_to_remote_id", 256),
+    reply_to_remote_id: optionalAliasedString(
+      record,
+      ["reply_to_remote_id", "replyToRemoteId"],
+      256,
+    ),
+    ...(replyToChatRemoteId === null
+      ? {}
+      : { reply_to_chat_remote_id: replyToChatRemoteId }),
+    ...(replyToParticipant === null
+      ? {}
+      : { reply_to_participant: replyToParticipant }),
+    ...(replyToSnapshot === null
+      ? {}
+      : { reply_to_snapshot: replyToSnapshot }),
+    ...(replyToFromMe === null ? {} : { reply_to_from_me: replyToFromMe }),
     view_once: optionalBoolean(record, "view_once", false),
     media,
     poll,
@@ -604,6 +641,132 @@ function parseSendRequest(body: unknown): SendRequest {
     mention_all: optionalBoolean(record, "mention_all", false),
     // Sender idempotency key, bounded like the server-side API key.
     client_id: optionalString(record, "client_id", 200),
+  };
+}
+
+function firstAliasedValue(
+  record: Record<string, unknown>,
+  keys: readonly string[],
+): unknown {
+  for (const key of keys) {
+    const value = record[key];
+    if (value !== undefined && value !== null) return value;
+  }
+  return undefined;
+}
+
+function optionalAliasedString(
+  record: Record<string, unknown>,
+  keys: readonly string[],
+  maxLength = 4096,
+): string | null {
+  const value = firstAliasedValue(record, keys);
+  if (value === undefined) return null;
+  if (typeof value !== "string") {
+    throw new BadRequestError(`${keys[0]} must be a string or null`);
+  }
+  if (value.length > maxLength) {
+    throw new BadRequestError(`${keys[0]} is too long`);
+  }
+  return value.trim() === "" ? null : value.trim();
+}
+
+function optionalAliasedBoolean(
+  record: Record<string, unknown>,
+  keys: readonly string[],
+): boolean | null {
+  const value = firstAliasedValue(record, keys);
+  if (value === undefined) return null;
+  if (typeof value !== "boolean") {
+    throw new BadRequestError(`${keys[0]} must be a boolean or null`);
+  }
+  return value;
+}
+
+function snapshotString(
+  record: Record<string, unknown>,
+  keys: readonly string[],
+  maxLength: number,
+): string | null {
+  const value = firstAliasedValue(record, keys);
+  if (value === undefined) return null;
+  if (typeof value !== "string") {
+    throw new BadRequestError(
+      `reply_to_snapshot.${keys[0]} must be a string or null`,
+    );
+  }
+  if (value.length > maxLength) {
+    throw new BadRequestError(`reply_to_snapshot.${keys[0]} is too long`);
+  }
+  return value.trim() === "" ? null : value;
+}
+
+function snapshotBoolean(
+  record: Record<string, unknown>,
+  keys: readonly string[],
+): boolean | null {
+  const value = firstAliasedValue(record, keys);
+  if (value === undefined) return null;
+  if (typeof value !== "boolean") {
+    throw new BadRequestError(
+      `reply_to_snapshot.${keys[0]} must be a boolean or null`,
+    );
+  }
+  return value;
+}
+
+function parseSendReplySnapshot(value: unknown): SendReplySnapshot | null {
+  if (value === undefined || value === null) return null;
+  if (!isRecord(value)) {
+    throw new BadRequestError("reply_to_snapshot must be an object or null");
+  }
+  const remoteId = snapshotString(value, ["remote_id", "remoteId"], 256);
+  const senderRemoteId = snapshotString(
+    value,
+    ["sender_remote_id", "senderRemoteId"],
+    256,
+  );
+  const senderName = snapshotString(
+    value,
+    ["sender_name", "senderName"],
+    128,
+  );
+  const kind = snapshotString(value, ["kind"], 32);
+  const textSnippet = snapshotString(
+    value,
+    ["text_snippet", "textSnippet"],
+    65_536,
+  );
+  const text = snapshotString(value, ["text", "caption"], 65_536);
+  const mediaKind = snapshotString(
+    value,
+    ["media_kind", "mediaKind"],
+    32,
+  );
+  const mediaMimeType = snapshotString(
+    value,
+    ["media_mime_type", "mediaMimeType", "mime_type", "mimeType"],
+    128,
+  );
+  const viewOnce = snapshotBoolean(value, ["view_once", "viewOnce"]);
+  const deleted = snapshotBoolean(value, ["deleted"]);
+  const fromMe = snapshotBoolean(value, ["from_me", "fromMe"]);
+  return {
+    ...(remoteId === null ? {} : { remote_id: remoteId }),
+    ...(senderRemoteId === null
+      ? {}
+      : { sender_remote_id: senderRemoteId }),
+    ...(senderName === null ? {} : { sender_name: senderName }),
+    ...(kind === null ? {} : { kind }),
+    ...(textSnippet === null ? {} : { text_snippet: textSnippet }),
+    ...(text === null ? {} : { text }),
+    ...(mediaKind === null ? {} : { media_kind: mediaKind }),
+    ...(mediaMimeType === null
+      ? {}
+      : { media_mime_type: mediaMimeType }),
+    ...(viewOnce === null ? {} : { view_once: viewOnce }),
+    ...(deleted === null ? {} : { deleted }),
+    ...(fromMe === null ? {} : { from_me: fromMe }),
   };
 }
 

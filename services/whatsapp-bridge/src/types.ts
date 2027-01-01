@@ -91,10 +91,39 @@ export interface SendMediaInput {
   duration_ms?: number | null;
 }
 
+/**
+ * Sanitized quoted-message context sent with an explicit private reply
+ * (a group/status message quoted in a 1:1 chat). The bridge rebuilds a safe
+ * wire `quotedMessage` from it when the source message is not in the live
+ * cache; it never carries media bytes or local paths.
+ */
+export interface SendReplySnapshot {
+  remote_id?: string | null;
+  sender_remote_id?: string | null;
+  sender_name?: string | null;
+  kind?: string | null;
+  text?: string | null;
+  text_snippet?: string | null;
+  media_kind?: string | null;
+  media_mime_type?: string | null;
+  view_once?: boolean | null;
+  deleted?: boolean | null;
+  from_me?: boolean | null;
+}
+
 export interface SendRequest {
   remote_id: string;
   text: string | null;
   reply_to_remote_id: string | null;
+  /**
+   * Explicit cross-chat quote context for a private reply. Only used when
+   * `reply_to_chat_remote_id` names another chat than `remote_id`; ordinary
+   * same-chat replies keep the cached/live quote path and ignore these fields.
+   */
+  reply_to_chat_remote_id?: string | null;
+  reply_to_participant?: string | null;
+  reply_to_snapshot?: SendReplySnapshot | null;
+  reply_to_from_me?: boolean | null;
   view_once: boolean;
   media: SendMediaInput | null;
   /** JIDs the text mentions. WhatsApp shows them as tappable names. */

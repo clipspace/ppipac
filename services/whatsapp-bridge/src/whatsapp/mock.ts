@@ -55,6 +55,11 @@ import type {
 } from "./adapter.js";
 import { chatKindFromJid, nowRfc3339 } from "./normalize.js";
 import { planMute } from "./mute.js";
+import {
+  normalizeReplySnapshot,
+  readRequestReplyContext,
+  snapshotToBridgeQuotedSnapshot,
+} from "./quote-context.js";
 
 /** How long the fake adapter pretends to take to pair. */
 const CONNECT_DELAY_MS = 1_000;
@@ -682,6 +687,22 @@ function echoClientId(request: SendRequest): string | undefined {
     : undefined;
 }
 
+function mockQuotedSnapshot(request: SendRequest) {
+  const replyContext = readRequestReplyContext(request);
+  if (
+    request.reply_to_remote_id === null ||
+    replyContext.snapshot === undefined ||
+    replyContext.snapshot === null
+  ) {
+    return undefined;
+  }
+  return snapshotToBridgeQuotedSnapshot(
+    normalizeReplySnapshot(replyContext.snapshot),
+    request.reply_to_remote_id,
+    replyContext.participant,
+  );
+}
+
 function buildEcho(
   request: SendRequest,
   remoteMessageId: string,
@@ -689,6 +710,7 @@ function buildEcho(
 ): MessageEventData {
   const media = request.media === null ? undefined : mockMediaRef(request);
   const clientId = echoClientId(request);
+  const quotedSnapshot = mockQuotedSnapshot(request);
   const message: BridgeMessage = {
     remote_id: remoteMessageId,
     sender_remote_id: request.remote_id,
@@ -701,6 +723,9 @@ function buildEcho(
     ...(media !== undefined ? { media } : {}),
     ...(request.reply_to_remote_id !== null
       ? { reply_to_remote_id: request.reply_to_remote_id }
+      : {}),
+    ...(quotedSnapshot !== undefined
+      ? { quoted_snapshot: quotedSnapshot }
       : {}),
     status: "delivered",
     ...(clientId !== undefined ? { client_id: clientId } : {}),
@@ -727,6 +752,7 @@ function buildPollEcho(
   timestamp: string,
 ): MessageEventData {
   const clientId = echoClientId(request);
+  const quotedSnapshot = mockQuotedSnapshot(request);
   const message: BridgeMessage = {
     remote_id: remoteMessageId,
     sender_remote_id: request.remote_id,
@@ -737,6 +763,9 @@ function buildPollEcho(
     text: poll.question,
     poll,
     view_once: false,
+    ...(quotedSnapshot !== undefined
+      ? { quoted_snapshot: quotedSnapshot }
+      : {}),
     status: "delivered",
     ...(clientId !== undefined ? { client_id: clientId } : {}),
   };

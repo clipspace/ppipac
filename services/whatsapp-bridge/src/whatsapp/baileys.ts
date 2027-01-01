@@ -211,6 +211,17 @@ import {
   type ResolvedChatId,
   type SelfIdentity,
 } from "./normalize.js";
+import {
+  VIEW_ONCE_PLACEHOLDER_TEXT,
+  buildCrossChatContextInfo,
+  buildQuotedMessagePayload,
+  normalizeQuoteJid,
+  normalizeQuoteParticipant,
+  normalizeQuoteStanzaId,
+  normalizeReplySnapshot,
+  readRequestReplyContext,
+  type NormalizedReplySnapshot,
+} from "./quote-context.js";
 
 const QR_TTL_MS = 60_000;
 const MESSAGE_CACHE_LIMIT = 2_000;
@@ -1166,9 +1177,13 @@ class BaileysSession implements WhatsAppSession {
     // Address the phone-number twin when the LID mapping knows it; an unknown
     // LID stays a LID (never invent a PN).
     const { remoteId: jid } = await this.resolveChat(request.remote_id);
+    // Explicit cross-chat quote (private reply to a group/status message) is
+    // built from the caller's snapshot/cached payload; normal replies never
+    // get a cross-chat quote from an accidental cache id collision.
+    const crossContext = await this.crossChatContextInfo(jid, request);
 
     if (request.poll !== null) {
-      return this.sendPoll(sock, jid, request);
+      return this.sendPoll(sock, jid, request, crossContext);
     }
 
     let content: AnyMessageContent;
@@ -1211,8 +1226,13 @@ class BaileysSession implements WhatsAppSession {
     }
 
     const options: MiscMessageGenerationOptions = {};
-    if (request.reply_to_remote_id !== null) {
-      options.quoted = this.quotedMessage(jid, request.reply_to_remote_id);
+    if (crossContext !== null) {
+      content = {
+        ...(content as Record<string, unknown>),
+        contextInfo: crossContext,
+      } as AnyMessageContent;
+    } else if (request.reply_to_remote_id !== null) {
+      options.quoted = await this.quotedMessage(jid, request.reply_to_remote_id);
     }
 
     const sent = await sock.sendMessage(jid, content, options);
@@ -1251,6 +1271,7 @@ class BaileysSession implements WhatsAppSession {
     sock: WASocket,
     jid: string,
     request: SendRequest,
+    crossContext: proto.IContextInfo | null = null,
   ): Promise<SendResult> {
     if (request.media !== null) {
       throw new BadRequestError("poll and media cannot be combined");
@@ -1268,8 +1289,13 @@ class BaileysSession implements WhatsAppSession {
       messageSecret === null ? null : Buffer.from(messageSecret).toString("hex");
     if (anonymousKey !== null) this.anonymousPollSecrets.add(anonymousKey);
     const options: MiscMessageGenerationOptions = {};
-    if (request.reply_to_remote_id !== null) {
-      options.quoted = this.quotedMessage(jid, request.reply_to_remote_id);
+    if (crossContext !== null) {
+      // Baileys' poll content builder drops a top-level `contextInfo` when it
+      // also creates `messageContextInfo` for the poll secret, so carry the
+      // explicit cross-chat quote through the synthetic quoted key instead.
+      options.quoted = this.quotedMessageFromContextInfo(crossContext);
+    } else if (request.reply_to_remote_id !== null) {
+      options.quoted = await this.quotedMessage(jid, request.reply_to_remote_id);
     }
 
     let sent: WAMessage | undefined;
@@ -5700,9 +5726,12 @@ class BaileysSession implements WhatsAppSession {
     }
   }
 
-  private quotedMessage(jid: string, id: string): WAMessage {
+  private async quotedMessage(jid: string, id: string): Promise<WAMessage> {
     const cached = this.messageCache.get(id);
-    if (cached === undefined) {
+    if (
+      cached === undefined ||
+      !(await this.messageBelongsToChat(cached, jid))
+    ) {
       return {
         key: { remoteJid: jid, fromMe: false, id },
         message: { conversation: "" },
@@ -5737,10 +5766,9 @@ class BaileysSession implements WhatsAppSession {
     if (viewOnce || !hasUsableContent) {
       const key: WAMessageKey & { isViewOnce?: boolean } = {
         ...cached.key,
-        remoteJid:
-          cached.key.remoteJid === undefined || cached.key.remoteJid === null
-            ? jid
-            : cached.key.remoteJid,
+        // Same-chat replies must never carry another chat as remoteJid; the
+        // id may be cached under a LID/PN alias twin of the target chat.
+        remoteJid: jid,
         fromMe: cached.key.fromMe ?? false,
         id:
           cached.key.id === undefined || cached.key.id === null
@@ -5755,7 +5783,226 @@ class BaileysSession implements WhatsAppSession {
         },
       };
     }
+    if ((cached.key.remoteJid ?? "") !== jid) {
+      // Device suffix / LID-PN alias of the same chat: normalize the quoted
+      // chat to the target JID so Baileys does not emit cross-chat remoteJid.
+      return {
+        ...cached,
+        key: { ...cached.key, remoteJid: jid },
+      };
+    }
     return cached;
+  }
+
+  /**
+   * Build the explicit contextInfo for a private reply that quotes a message
+   * from another chat. Returns null for normal replies and same-chat replies
+   * (those keep the unchanged Baileys `options.quoted` path).
+   */
+  private async crossChatContextInfo(
+    jid: string,
+    request: SendRequest,
+  ): Promise<proto.IContextInfo | null> {
+    const replyContext = readRequestReplyContext(request);
+    if (
+      request.reply_to_remote_id === null ||
+      replyContext.chatRemoteId === null
+    ) {
+      return null;
+    }
+    const sourceJid = normalizeQuoteJid(replyContext.chatRemoteId);
+    if (sourceJid === null) {
+      throw new BadRequestError(
+        "reply_to_chat_remote_id is not a valid WhatsApp JID",
+      );
+    }
+    if (isNewsletterJid(sourceJid) || isNewsletterJid(jid)) {
+      throw new BadRequestError("channels cannot quote another chat");
+    }
+    const source = await this.resolveChat(sourceJid);
+    if (
+      source.remoteId === jid ||
+      (await this.chatsEquivalent(sourceJid, jid))
+    ) {
+      // Explicit context that names the target chat itself is a same-chat
+      // reply; keep the existing cache/fallback behaviour.
+      return null;
+    }
+    const stanzaId = normalizeQuoteStanzaId(request.reply_to_remote_id);
+    if (stanzaId === null) {
+      throw new BadRequestError("reply_to_remote_id is not a valid stanza id");
+    }
+    const snapshot = normalizeReplySnapshot(replyContext.snapshot);
+    const cachedCandidate =
+      this.messageCache.get(stanzaId) ??
+      this.messageCache.get(request.reply_to_remote_id);
+    const cached =
+      cachedCandidate !== undefined &&
+      (await this.messageBelongsToChat(cachedCandidate, sourceJid))
+        ? cachedCandidate
+        : undefined;
+    const fromMe =
+      typeof cached?.key.fromMe === "boolean"
+        ? cached.key.fromMe
+        : (replyContext.fromMe ?? snapshot?.from_me ?? false);
+    let participant: string | null = null;
+    if (fromMe) {
+      participant =
+        normalizeQuoteParticipant(this.selfIdentity()?.pn) ??
+        normalizeQuoteParticipant(this.meId());
+    }
+    if (participant === null && cached !== undefined && !fromMe) {
+      participant = normalizeQuoteParticipant(
+        cached.key.participant ?? cached.participant ?? null,
+      );
+    }
+    if (participant === null) {
+      participant = await this.resolveQuoteParticipant(
+        replyContext.participant ?? snapshot?.sender_remote_id ?? null,
+      );
+    }
+    if (participant === null) participant = source.remoteId;
+
+    let quotedMessage: Record<string, unknown>;
+    if (cached !== undefined) {
+      const cachedPayload = this.cachedQuotedPayload(cached);
+      // Prefer the real cached message; only a content-less stub falls back to
+      // the sanitized snapshot. View-once entries always stay placeholders.
+      quotedMessage =
+        cachedPayload.state === "usable" ||
+        cachedPayload.state === "view_once" ||
+        snapshot === null
+          ? cachedPayload.payload
+          : buildQuotedMessagePayload(snapshot);
+    } else {
+      quotedMessage = buildQuotedMessagePayload(snapshot);
+    }
+    this.logger.debug(
+      {
+        crossChatQuote: true,
+        cacheHit: cached !== undefined,
+        hasSnapshot: snapshot !== null,
+      },
+      "attaching explicit cross-chat quote context",
+    );
+    return buildCrossChatContextInfo({
+      sourceChatJid: source.remoteId,
+      stanzaId,
+      participant,
+      quotedMessage,
+    }) as proto.IContextInfo;
+  }
+
+  /** Safe wire quoted payload from a cached WAMessage (privacy placeholders). */
+  private cachedQuotedPayload(cached: WAMessage): {
+    payload: Record<string, unknown>;
+    state: "usable" | "view_once" | "empty";
+  } {
+    const normalized = normalizeMessageContent(cached.message);
+    const contentType =
+      normalized === undefined || normalized === null
+        ? undefined
+        : getContentType(normalized);
+    const hasUsableContent =
+      normalized !== undefined &&
+      normalized !== null &&
+      contentType !== undefined &&
+      (normalized as Record<string, unknown>)[contentType] !== undefined &&
+      (normalized as Record<string, unknown>)[contentType] !== null;
+    const viewOnce =
+      cached.key.isViewOnce === true ||
+      detectViewOnce(cached.message) ||
+      isUnavailableViewOnceStub(cached);
+    if (viewOnce) {
+      return {
+        payload: { conversation: VIEW_ONCE_PLACEHOLDER_TEXT },
+        state: "view_once",
+      };
+    }
+    if (!hasUsableContent || contentType === undefined) {
+      return { payload: { conversation: "" }, state: "empty" };
+    }
+    const raw = (normalized as Record<string, unknown>)[contentType];
+    if (contentType === "conversation") {
+      if (typeof raw !== "string" || raw === "") {
+        return { payload: { conversation: "" }, state: "empty" };
+      }
+      return {
+        payload: { conversation: raw },
+        state: "usable",
+      };
+    }
+    let cleaned: unknown = raw;
+    if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
+      const copy = { ...(raw as Record<string, unknown>) };
+      delete copy["contextInfo"];
+      cleaned = copy;
+    }
+    return { payload: { [contentType]: cleaned }, state: "usable" };
+  }
+
+  /**
+   * Synthetic WAMessage for sending paths that only accept `options.quoted`
+   * (poll creation). Built from our explicit cross-chat contextInfo so
+   * Baileys emits the same remoteJid/participant/stanzaId/quotedMessage.
+   */
+  private quotedMessageFromContextInfo(
+    contextInfo: proto.IContextInfo,
+  ): WAMessage {
+    const remoteJid = contextInfo.remoteJid ?? "";
+    const stanzaId = contextInfo.stanzaId ?? "";
+    const participant = contextInfo.participant ?? remoteJid;
+    return {
+      key: {
+        remoteJid,
+        fromMe: false,
+        id: stanzaId,
+        ...(participant === "" ? {} : { participant }),
+      },
+      message: (contextInfo.quotedMessage ?? {
+        conversation: "",
+      }) as proto.IMessage,
+    };
+  }
+
+  private async resolveQuoteParticipant(
+    raw: string | null | undefined,
+  ): Promise<string | null> {
+    const normalized = normalizeQuoteParticipant(raw);
+    if (normalized === null) return null;
+    const resolved = await this.resolveChat(normalized);
+    return normalizeQuoteParticipant(resolved.remoteId);
+  }
+
+  /** True when a cached message key belongs to `chatJid` (LID/PN aware). */
+  private async messageBelongsToChat(
+    cached: WAMessage,
+    chatJid: string,
+  ): Promise<boolean> {
+    const candidates = [cached.key.remoteJid, cached.key.remoteJidAlt];
+    for (const candidate of candidates) {
+      if (
+        typeof candidate === "string" &&
+        candidate !== "" &&
+        (await this.chatsEquivalent(candidate, chatJid))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Compare two chat JIDs, resolving LID/PN aliases through the store. */
+  private async chatsEquivalent(a: string, b: string): Promise<boolean> {
+    const na = normalizeQuoteJid(a);
+    const nb = normalizeQuoteJid(b);
+    if (na === null || nb === null) return false;
+    if (na === nb) return true;
+    const [ra, rb] = await Promise.all([
+      this.resolveChat(na),
+      this.resolveChat(nb),
+    ]);
+    return ra.remoteId === rb.remoteId;
   }
 
   private requireSocket(): WASocket {
@@ -5784,9 +6031,7 @@ class BaileysSession implements WhatsAppSession {
 /* ------------------------------------------------------------------------- */
 
 const VOTER_NAME_MAX_CHARS = 100;
-/** Neutral placeholder for view-once content WhatsApp withheld or we must not
- * quote; it never claims to be a photo because it may be a video. */
-const VIEW_ONCE_PLACEHOLDER_TEXT = "View-once media";
+// `VIEW_ONCE_PLACEHOLDER_TEXT` is shared with the cross-chat quote helper.
 
 /**
  * Clean a voter label: strip control characters, trim, reject empty strings
