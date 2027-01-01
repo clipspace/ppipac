@@ -87,6 +87,14 @@ node scripts/agent-notify.mjs "Otázka: ... + doporučená varianta"
 - Watermarks are for files outside the sandbox: anything created or edited
   outside `~/ai_slop` gets `#Co-created by ai <model>` / `//Co-created by ai <model>`.
 - Inside `~/ai_slop` — this repo included — new files get no watermark.
+- **UI minimalism / icon-first rule (mandatory):** quiet, low-text UI on all
+  three clients. Default to one logo/icon first; text is last. Loading/splash
+  screens show only the brand mark (ppipac or Šolta.tech) + subtle indicator,
+  no copy walls or status paragraphs. Empty/error/offline/permission/queued/
+  sync states are one icon + at most one short action (`Retry`,
+  `Open settings`); no raw errors/URLs; drop redundant status strings when an
+  icon/tick/clock already says it. Details, examples and the reviewer
+  checklist live in `docs/UI-GUIDELINES.md`.
 
 ## Release rules
 

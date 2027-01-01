@@ -40,3 +40,19 @@ When you change the web app for a mobile-originated request:
   unrecorded.
 - **Build/release:** web build/deploy for changed web code, alongside mobile
   OTA/APK and desktop version/tag as applicable.
+
+## Quiet UI — icon/logo first (mandatory)
+
+Web follows `docs/UI-GUIDELINES.md` together with mobile and desktop:
+
+- **Loading/splash:** brand mark (ppipac or Šolta.tech) + subtle indicator
+  only — no multi-line copy, status paragraphs or version text.
+- **States:** prefer one icon/logo + one short action (`Retry`,
+  `Open settings`) over explanations; at most one short sentence when the user
+  must understand a complex failure/decision; concise localized Czech/English
+  copy, no raw errors or technical URLs.
+- **No redundancy:** drop status strings when an icon/tick/clock already says
+  it (typing dots, queued clock, spinners).
+- **Design/a11y:** use design tokens/palette, restrained motion with
+  reduced-motion, and `aria-label`/live regions (visually hidden text is fine).
+  Run the checklist in `docs/UI-GUIDELINES.md` before calling a web change done.

@@ -64,6 +64,13 @@ deploy `lvZ_L8AlUstCZflI-mE-y`**.
   (earlier default `bot.solta.tech` From was unauthorized 550); completion
   email sent 2027-01-01; README updated (`c81a4cb2`), beta-design README
   `dba8461b`.
+- **Quiet UI rule (docs-only):** icon/logo-first, text-last rule for all
+  three clients written in `docs/UI-GUIDELINES.md` and linked from `AGENTS.md`,
+  `apps/web/AGENTS.md`, `docs/DESIGN-LANGUAGE.md`: loading/splash = ppipac or
+  Šolta.tech mark + subtle indicator with no copy walls; empty/error/offline/
+  permission/queued/sync = one icon + at most one short action; review
+  checklist included. App loading-screen code is handled in the parallel
+  loading-screen batch.
 - **Remaining/open:** Orbit threads-search JS pending + QA/budget (worktree
   HEAD `dba8461b`; `threads-search.html/.css` uncommitted); Blood plan waiting;
   parity skips pending user OK (desktop mic recording, OS notification avatars
@@ -701,6 +708,7 @@ Legend:
 
 | Feature | Mobile | Web | Desktop | Sensible on all? | Status / notes |
 | --- | --- | --- | --- | --- | --- |
+| Quiet UI — icon/logo-first loading & status states | **Yes** | **Yes** | **Yes** | Yes | Rule `docs/UI-GUIDELINES.md` (+ root/`apps/web` `AGENTS.md`, `docs/DESIGN-LANGUAGE.md`): one logo/icon first, text last; loading/splash = brand mark (ppipac or Šolta.tech) + subtle indicator, no copy walls; empty/error/offline/permission/queued/sync = icon + at most one short action; success = tick/one-word toast; review checklist. Parallel loading-screen app batch implements it on all three clients. |
 | Per-chat notification levels (`all` / `mentions` / `none`) | **Yes** | **Yes** | **Yes** | Yes | Server model, expiry, rules propagation and mention gating in `fc4384e`, `af372d7`; bridges in `8f875bf`, `42f4963`, `404905f`. Mobile `a28d4d6`, `ecdfd68`, `b2bc51a`. Web picker/API/hints/sound gating/indicators (`7570c3c`, `c131c43`); desktop picker/PATCH/legacy `muted`/hints/chime gating/`snoozed_until`/indicators (`bf5c65b`, `e802068`). |
 | Server-side notification gating / rules / mute expiry | **Server** | **Server** | **Server** | n/a | Push/in-app suppression honours `notification_level`, mention-all and mute expiry; all clients read the same chat fields. |
 | Unified **New chat** / directory search (`/directory/search`, `/chats/direct/start`) | **Yes** | **Yes** | **Yes** | Yes | Server `f1f66a5`, `cfd0d19`; bridges for WhatsApp/meta/chat across WhatsApp, Telegram, Discord, Slack, Matrix, Instagram (`1dae74e`, `ccf322b`, `73a9fc4`, `4f5165b`, `a42b5b5`, `8d496ab`). Mobile search across sources + SMS row/device contacts + ppipac fallback (`97906c2`, `59c34cd`, `2e11448`, `6ef6389`); web unified directory/start, SMS and ppipac (`7570c3c`, `c131c43`); desktop directory/start, `thread_id`, strict E.164 and error copy (`bf5c65b`, `e802068`). 2026-12-28 search hardening: inbox no longer matches account `display_name`/source labels (IG account name matched every IG chat), global search abort/generation invalidation on query change/clear/unmount, NFD + special diacritic folding mobile/web/server `query_rank` + IG test (`36ab26c`, `0957ec7`), directory drops non-matching bridge results (`6cf72ca6`, `0957ec7`); desktop folding still a gap. |

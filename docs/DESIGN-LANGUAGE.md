@@ -606,11 +606,37 @@ Motion explains a change. It does not decorate arrival.
   fill that is only decoration is wrong.
 - Icons are paired with text when the meaning is not universal. The source tag
   is always paired with the source name in the list/header/details; `Status`,
-  `Channel`, `View once`, `Disappears` and `Poll` always carry words.
+  `Channel`, `View once`, `Disappears` and `Poll` always carry words. State
+  icons that are universally readable (loading, offline, tick, clock, typing
+  dots) may stand alone with an accessible name — see `docs/UI-GUIDELINES.md`.
 - The `ui/` set is the reference. If an icon is missing, draw it on the same
   grid; do not import a rounded icon library.
 - Do not use the spectacles mark as a UI icon. Do not use a chat bubble for
   "message"; the conversation is already on screen.
+
+---
+
+## Quiet states: icon/logo first, text last
+
+Whenever one icon, logo or illustration communicates the state, do not add
+explanation text. Hierarchy: **logo > icon > short noun/action > sentence**
+(a sentence only for a complex failure or decision the user must understand).
+Full rule, examples and checklist: `docs/UI-GUIDELINES.md`.
+
+- **Loading / splash:** ppipac mark (or Šolta.tech logo where that is the
+  brand in context) + one subtle indeterminate cue or nothing; no multi-line
+  copy, status paragraphs, jokes or version strings. Accessible label via
+  `role="status"`/visually hidden text.
+- **Empty / permission:** one icon + short label + at most one action.
+- **Error:** icon + what failed in a few words + `Retry`; never raw errors,
+  stacktraces, internal paths or technical URLs.
+- **Offline / queued / sync / typing:** minimal one-line or icon-only state
+  (offline icon, clock on the bubble, spinner/port shape, typing dots); no
+  repeated "Waiting for…" or "Queued — will send when online" paragraphs.
+- **Success:** tick/icon or one-word toast (`Copied`, `Saved`), no sentence.
+
+Accessibility keeps `aria-label`/live regions for icon-only states; motion is
+restrained and respects `prefers-reduced-motion`.
 
 ---
 
@@ -633,14 +659,15 @@ Preferred actions:
   copy`, `Delete for me`, `Delete for everyone`, `Vote`, `Close poll`,
   `Follow channel`, `Mute source`.
 
-Empty states are invitations, one sentence and one action:
+Empty states lead with an icon and a short label plus at most one action; add
+one short sentence only when orientation is genuinely needed:
 
 - `No conversations from Telegram yet. They will appear when the bridge syncs.`
 - `No polls yet. Ask a question or wait for one from the source.`
 - `No voice messages here. Record one with the microphone button.`
 
-Errors say what happened and what to do. No apologies, no vague "Something
-went wrong":
+Errors say what happened and what to do; prefer icon + one short action when
+that is enough. No apologies, no vague "Something went wrong":
 
 - `Voice message didn't upload. Retry.`
 - `This view-once photo was already opened.`
@@ -845,7 +872,8 @@ When adding a state:
 1. Choose one of the five shapes (filled, hollow, half, cross, dashed).
 2. Pair it with a word and a colour token. If none fit, add a semantic token,
    not a raw hex.
-3. Write the empty, loading, error and recovery copy before the happy path.
+3. Design the empty, loading, error and recovery states before the happy path —
+   icon/logo first, copy last (`docs/UI-GUIDELINES.md`).
 
 When adding an interaction:
 

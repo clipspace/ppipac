@@ -69,6 +69,14 @@ web deploy `lvZ_L8AlUstCZflI-mE-y`, mail channel workaround**.
   `bot.solta.tech` was unauthorized 550); completion email sent 2027-01-01;
   README current status updated (`c81a4cb2`) and beta-design README
   `dba8461b`.
+- **Design rule (docs-only):** quiet, icon-first UI codified in
+  `docs/UI-GUIDELINES.md` and linked from root `AGENTS.md`,
+  `apps/web/AGENTS.md` and `docs/DESIGN-LANGUAGE.md`: loading/splash =
+  ppipac or Šolta.tech mark + subtle indicator, no text walls; empty/error/
+  offline/permission/queued/sync = one icon + at most one short action;
+  success = tick/one-word toast; accessibility label may be visually hidden;
+  review checklist included. App loading-screen implementation runs in the
+  parallel loading-screen batch (not in this docs-only commit).
 - **Remaining/open:** Orbit threads-search JS pending + QA/budget; Blood plan
   waiting; parity skips pending user OK (desktop mic recording, OS
   notification avatars Android-only, feed/reels absent web/desktop, Linux
