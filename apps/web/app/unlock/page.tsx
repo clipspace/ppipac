@@ -3,12 +3,13 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 
+import { AuthShell } from "@/components/auth/auth-shell";
 import { LockedOnly } from "@/components/auth/require-auth";
 import { authErrorMessage, useAuth } from "@/components/providers";
+import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm";
-import { Field, inputClass } from "@/components/ui/field";
+import { Field, underlineInputClass } from "@/components/ui/field";
 import { UnsentWarning } from "@/components/unsent-warning";
-import { UnlockShell } from "@/components/unlock-shell";
 import { decideUnlockKey } from "@/lib/crypto";
 import { useI18n } from "@/lib/i18n";
 import { unsentMessageCount } from "@/lib/outbox-store";
@@ -136,119 +137,124 @@ function UnlockForm() {
     [hintId, errorId].filter(Boolean).join(" ") || undefined;
 
   return (
-    <UnlockShell
-      title={vault?.mode === "encrypted" ? title : t("auth.unlock")}
-      lede={t("auth.unlockLede", { username: user?.username ?? "" })}
-      aside={
-        <>
-          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-            <p className="yord-body text-ink">
-              {user?.username ?? t("auth.unlock")}
-            </p>
-            <p className="yord-micro text-moss">
-              {user?.storage_mode === "encrypted"
-                ? t("auth.encrypted")
-                : t("auth.plain")}
-            </p>
+    <>
+      <AuthShell
+        letterhead={false}
+        title={vault?.mode === "encrypted" ? title : t("auth.unlock")}
+        aside={
+          <div className="flex flex-col gap-1.5">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+              <p className="yord-body text-ink">
+                {user?.username ?? t("auth.unlock")}
+              </p>
+              <p className="yord-micro text-moss">
+                {user?.storage_mode === "encrypted"
+                  ? t("auth.encrypted")
+                  : t("auth.plain")}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="inline-flex min-h-11 w-fit items-center self-start text-[15px] leading-5 font-medium text-moss transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper active:opacity-60"
+            >
+              {t("auth.signOutInstead")}
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={handleSignOut}
-            className="inline-flex min-h-11 w-fit items-center self-start text-ui font-medium text-moss transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper active:opacity-60"
-          >
-            {t("auth.notYou")}
-          </button>
-        </>
-      }
-    >
-      {vault?.mode === "encrypted" ? (
-        <form
-          onSubmit={handleSubmit}
-          className="flex flex-col gap-[18px]"
-          noValidate
-          aria-busy={pending}
-        >
-          {!online ? (
-            <p
-              role="status"
-              aria-live="polite"
-              className="yord-notice yord-notice-plain"
-            >
-              {t("offline.unlockLocal")}
-            </p>
-          ) : null}
-
-          {online && serverCheckPending ? (
-            <p
-              role="status"
-              aria-live="polite"
-              className="yord-notice yord-notice-plain"
-            >
-              {t("auth.serverCheckPending")}
-            </p>
-          ) : null}
-
-          <Field
-            label={secretLabel}
-            htmlFor="unlock-pin"
-            hint={secretHint}
-            error={error}
-          >
-            <input
-              id="unlock-pin"
-              name="pin"
-              type="password"
-              autoComplete="current-password"
-              autoFocus
-              required
-              disabled={pending}
-              value={pin}
-              onChange={(event) => {
-                setPin(event.target.value);
-                if (error) setError(null);
-              }}
-              className={inputClass}
-              aria-invalid={Boolean(error)}
-              aria-describedby={describedBy}
-            />
-          </Field>
-
-          {lockout ? (
-            <p role="alert" className="yord-notice yord-notice-signal">
-              {t("newChat.errRateLimited")}
-            </p>
-          ) : null}
-
-          <button
-            type="submit"
-            disabled={pending || !pin}
+        }
+      >
+        {vault?.mode === "encrypted" ? (
+          <form
+            onSubmit={handleSubmit}
+            className="flex flex-col gap-[18px]"
+            noValidate
             aria-busy={pending}
-            className="yord-button yord-button-signal yord-button-md w-full transition-transform active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper disabled:active:scale-100"
           >
-            {pending ? t("auth.unlocking") : t("auth.unlock")}
-          </button>
+            <p className="yord-micro">{t("auth.keyDerivedOnDevice")}</p>
 
-          {!pending && hintVisible && error && !lockout ? (
-            <p className="yord-notice yord-notice-plain">
-              {t("auth.lockHint")}
-            </p>
-          ) : null}
+            {online && serverCheckPending ? (
+              <p
+                role="status"
+                aria-live="polite"
+                className="yord-notice yord-notice-plain"
+              >
+                {t("auth.serverCheckPending")}
+              </p>
+            ) : null}
 
-          <p className="yord-micro text-moss">{t("auth.keyDerivedOnDevice")}</p>
-          <p className="yord-micro text-moss">{t("auth.lockNote")}</p>
-        </form>
-      ) : (
-        <div className="flex flex-col gap-4">
-          <p className="yord-notice yord-notice-plain">{t("auth.noVault")}</p>
-          <button
-            type="button"
-            onClick={handleSignOut}
-            className="yord-button yord-button-signal yord-button-md w-full transition-transform active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
-          >
-            {t("auth.signOutAndStartAgain")}
-          </button>
-        </div>
-      )}
+            <Field
+              label={secretLabel}
+              htmlFor="unlock-pin"
+              hint={secretHint}
+              error={error}
+              appearance="underline"
+            >
+              <input
+                id="unlock-pin"
+                name="pin"
+                type="password"
+                autoComplete="current-password"
+                autoFocus
+                required
+                disabled={pending}
+                value={pin}
+                onChange={(event) => {
+                  setPin(event.target.value);
+                  if (error) setError(null);
+                }}
+                className={underlineInputClass}
+                aria-invalid={Boolean(error)}
+                aria-describedby={describedBy}
+              />
+            </Field>
+
+            {lockout ? (
+              <p role="alert" className="yord-notice yord-notice-signal">
+                {t("newChat.errRateLimited")}
+              </p>
+            ) : null}
+
+            <Button
+              type="submit"
+              variant="signal"
+              size="md"
+              className="min-h-[50px] w-full text-[15px]"
+              disabled={pending || !pin}
+              aria-busy={pending}
+            >
+              {pending ? t("auth.unlocking") : t("auth.unlock")}
+            </Button>
+
+            {!online ? (
+              <p
+                role="status"
+                aria-live="polite"
+                className="yord-notice yord-notice-plain"
+              >
+                {t("offline.unlockLocal")}
+              </p>
+            ) : null}
+
+            {!pending && hintVisible && error && !lockout ? (
+              <p className="yord-notice yord-notice-plain">
+                {t("auth.lockHint")}
+              </p>
+            ) : null}
+          </form>
+        ) : (
+          <div className="flex flex-col gap-4">
+            <p className="yord-notice yord-notice-plain">{t("auth.noVault")}</p>
+            <Button
+              variant="signal"
+              size="md"
+              className="min-h-[50px] w-full text-[15px]"
+              onClick={handleSignOut}
+            >
+              {t("auth.signOutAndStartAgain")}
+            </Button>
+          </div>
+        )}
+      </AuthShell>
       <ConfirmDialog
         open={confirming}
         onClose={() => setConfirming(false)}
@@ -258,6 +264,6 @@ function UnlockForm() {
       >
         <UnsentWarning userId={user?.id} />
       </ConfirmDialog>
-    </UnlockShell>
+    </>
   );
 }

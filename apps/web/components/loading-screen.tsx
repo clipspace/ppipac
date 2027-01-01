@@ -1,8 +1,53 @@
 import styles from "./loading-screen.module.css";
 
 /**
- * Quiet brand-only loading screen: centered ppipac mark, one restrained
- * activity cue and a visually hidden status for assistive tech. No copy walls.
+ * Native BootScreen parity: the ppipac spectacles drawn as a single-colour
+ * stroke that breathes gently in the centre. No copy, no progress bar — the
+ * localized label is exposed to assistive tech only.
+ */
+export function PpipacMark({
+  className = "",
+}: {
+  className?: string;
+}) {
+  return (
+    <svg
+      viewBox="40 320 944 384"
+      fill="none"
+      aria-hidden="true"
+      focusable="false"
+      className={className}
+    >
+      <circle cx="304.9" cy="512" r="150.4" stroke="currentColor" strokeWidth="50.1" />
+      <circle cx="719.1" cy="512" r="150.4" stroke="currentColor" strokeWidth="50.1" />
+      <path
+        d="M420.4 415 Q512 385.6 603.6 415"
+        stroke="currentColor"
+        strokeWidth="45.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M189.4 415 H80.4"
+        stroke="currentColor"
+        strokeWidth="50.1"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M834.6 415 H943.6"
+        stroke="currentColor"
+        strokeWidth="50.1"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Quiet brand-only loading screen: centered ppipac spectacles, one restrained
+ * breathing cue and a visually hidden status for assistive tech. No copy walls.
  */
 export function LoadingScreen({
   label = "Loading ppipac…",
@@ -19,24 +64,10 @@ export function LoadingScreen({
       <div
         role="status"
         aria-live="polite"
-        className="flex flex-col items-center gap-6"
+        className="flex items-center justify-center"
       >
-        <img
-          src="/brand/logo/ppipac-app-icon.svg"
-          alt=""
-          width={96}
-          height={96}
-          draggable={false}
-          aria-hidden="true"
-          className={`${styles.mark} h-24 w-24 shrink-0 rounded-[21px] select-none sm:h-28 sm:w-28 sm:rounded-[24px]`}
-        />
-        <span
-          aria-hidden="true"
-          className="relative block h-0.5 w-16 overflow-hidden rounded-pill bg-rule"
-        >
-          <span
-            className={`${styles.progress} absolute inset-y-0 left-1/3 w-1/3 rounded-pill bg-signal`}
-          />
+        <span className={`${styles.mark} inline-block shrink-0 select-none text-signal`}>
+          <PpipacMark className="block h-auto w-full" />
         </span>
         <span className="sr-only">{label}</span>
       </div>

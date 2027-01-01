@@ -5,7 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { FullPaneState, LoadingScreen } from "@/components/loading-screen";
+import { FullPaneState, LoadingScreen, PpipacMark } from "@/components/loading-screen";
 
 const css = readFileSync(
   fileURLToPath(
@@ -15,18 +15,32 @@ const css = readFileSync(
 );
 
 describe("LoadingScreen", () => {
-  it("renders the centered ppipac mark and a quiet activity cue only", () => {
+  it("renders the native spectacles mark only — no app-icon tile and no progress bar", () => {
     const html = renderToStaticMarkup(createElement(LoadingScreen));
 
-    expect(html).toContain("/brand/logo/ppipac-app-icon.svg");
-    expect(html).toContain('alt=""');
-    expect(html).toContain('aria-hidden="true"');
-    expect(html).toContain("h-24 w-24");
+    expect(html).not.toContain("/brand/logo/ppipac-app-icon.svg");
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain("progress");
+    expect(html).toContain("viewBox=\"40 320 944 384\"");
+    expect(html).toContain("cx=\"304.9\"");
+    expect(html).toContain("cx=\"719.1\"");
+    expect(html).toContain("M420.4 415 Q512 385.6 603.6 415");
+    expect(html).toContain("aria-hidden=\"true\"");
     expect(html).toContain("min-h-dvh");
     expect(html).toContain("items-center");
     expect(html).toContain("justify-center");
+    expect(html).toContain("text-signal");
     expect(html).not.toContain("A control room for conversations");
     expect(html).not.toContain("Opening the desk");
+  });
+
+  it("keeps an accessible PpipacMark helper for the same stroke geometry", () => {
+    const html = renderToStaticMarkup(createElement(PpipacMark));
+
+    expect(html).toContain("stroke=\"currentColor\"");
+    expect(html).toContain("stroke-width=\"50.1\"");
+    expect(html).toContain("stroke-width=\"45.8\"");
+    expect(html).toContain("focusable=\"false\"");
   });
 
   it("announces loading through role=status and a visually hidden label", () => {
@@ -49,22 +63,26 @@ describe("LoadingScreen", () => {
 });
 
 describe("LoadingScreen motion", () => {
-  it("defines restrained mark and progress animations", () => {
+  it("matches the native 1.4s spectacles breathing without a progress bar", () => {
     expect(css).toContain(".mark");
     expect(css).toContain("@keyframes mark-breathe");
-    expect(css).toContain(".progress");
-    expect(css).toContain("@keyframes progress-slide");
+    expect(css).toContain("1.4s");
+    expect(css).toContain("opacity: 0.62");
+    expect(css).toContain("scale(0.96)");
+    expect(css).toContain("clamp(96px, 30vmin, 144px)");
+    expect(css).not.toContain(".progress");
+    expect(css).not.toContain("@keyframes progress-slide");
   });
 
-  it("leaves both indicators static when reduced motion is requested", () => {
+  it("leaves the mark static when reduced motion is requested", () => {
     const reduce = css.slice(
       css.indexOf("@media (prefers-reduced-motion: reduce)"),
     );
 
     expect(reduce).toContain(".mark");
-    expect(reduce).toContain(".progress");
     expect(reduce).toContain("animation: none");
     expect(reduce).toContain("transform: none");
+    expect(reduce).toContain("opacity: 1");
   });
 });
 

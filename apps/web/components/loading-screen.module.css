@@ -1,42 +1,29 @@
-/* Quiet loading screen motion; static when reduced motion is requested. */
+/* Native BootScreen parity: spectacles breathe 0.62→1 opacity and .96→1
+   scale over 1.4s, the same rhythm as apps/mobile/components/boot-screen.tsx.
+   Reduced motion pins the mark still with no layout shift. */
 .mark {
-  animation: mark-breathe 2.4s var(--ease-out) infinite;
+  width: clamp(96px, 30vmin, 144px);
+  aspect-ratio: 944 / 384;
+  color: var(--color-signal);
+  animation: mark-breathe 1.4s ease-in-out infinite alternate;
   transform-origin: center;
 }
 
 @keyframes mark-breathe {
-  0%,
-  100% {
-    transform: scale(1);
-    opacity: 1;
-  }
-  50% {
-    transform: scale(0.96);
-    opacity: 0.84;
-  }
-}
-
-.progress {
-  animation: progress-slide 1.5s var(--ease-out) infinite;
-}
-
-@keyframes progress-slide {
   0% {
-    transform: translateX(-110%);
+    opacity: 0.62;
+    transform: scale(0.96);
   }
   100% {
-    transform: translateX(320%);
+    opacity: 1;
+    transform: scale(1);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mark,
-  .progress {
+  .mark {
     animation: none;
     transform: none;
-  }
-
-  .mark {
     opacity: 1;
   }
 }

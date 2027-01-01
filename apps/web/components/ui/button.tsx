@@ -1,11 +1,13 @@
 import type { ButtonHTMLAttributes } from "react";
 
-type Variant = "primary" | "secondary" | "quiet" | "danger";
+type Variant = "primary" | "secondary" | "quiet" | "danger" | "signal";
 type Size = "sm" | "md";
 
 const VARIANTS: Record<Variant, string> = {
   primary:
     "border-ink bg-ink text-paper hover:border-signal hover:bg-signal active:bg-signal disabled:hover:border-ink disabled:hover:bg-ink",
+  signal:
+    "border-signal bg-signal text-accent-ink hover:border-accent-hover hover:bg-accent-hover active:bg-signal disabled:hover:border-signal disabled:hover:bg-signal",
   secondary:
     "border-edge bg-transparent text-ink hover:bg-paper-sunk active:bg-paper-sunk disabled:hover:bg-transparent",
   quiet:

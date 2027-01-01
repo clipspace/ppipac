@@ -14,6 +14,10 @@ import { useI18n } from "@/lib/i18n";
 export const inputClass =
   "block min-h-12 w-full rounded-xl border border-edge border-control-edge! bg-paper-raised px-3.5 py-2.5 text-base text-ink transition-colors placeholder:text-moss aria-invalid:border-danger focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal/35";
 
+/** Native mobile Field look: label, single underline, no boxed fill. */
+export const underlineInputClass =
+  "block min-h-12 w-full rounded-none border-b border-edge bg-transparent px-0 py-2.5 text-message leading-[22px] text-ink transition-colors placeholder:text-moss aria-invalid:border-danger focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal/35 focus-visible:ring-offset-0 disabled:cursor-not-allowed disabled:opacity-45";
+
 interface FieldProps {
   label: string;
   htmlFor: string;
@@ -21,6 +25,8 @@ interface FieldProps {
   error?: string | null;
   children: ReactNode;
   optional?: boolean;
+  /** `underline` matches native auth fields; `filled` keeps boxed forms. */
+  appearance?: "underline" | "filled";
 }
 
 const CONTROL_TAGS = new Set(["input", "textarea", "select"]);
@@ -85,6 +91,7 @@ export function Field({
   error,
   children,
   optional,
+  appearance = "filled",
 }: FieldProps) {
   const { t } = useI18n();
   const describedBy = error
@@ -97,23 +104,35 @@ export function Field({
   );
 
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-1.5" data-field-appearance={appearance}>
       <div className="flex items-baseline justify-between gap-3">
-        <label htmlFor={htmlFor} className="text-xs font-medium text-moss">
+        <label
+          htmlFor={htmlFor}
+          className="text-meta leading-[18px] font-medium text-moss"
+        >
           {label}
         </label>
         {optional ? (
-          <span className="text-2xs text-moss">{t("accounts.optional")}</span>
+          <span className="text-micro leading-[15px] text-moss">
+            {t("accounts.optional")}
+          </span>
         ) : null}
       </div>
       {wiredChildren}
       {hint && !error ? (
-        <p id={`${htmlFor}-hint`} className="text-xs leading-5 text-moss">
+        <p
+          id={`${htmlFor}-hint`}
+          className="text-micro leading-[15px] text-moss"
+        >
           {hint}
         </p>
       ) : null}
       {error ? (
-        <p id={`${htmlFor}-error`} role="alert" className="text-xs leading-5 text-danger">
+        <p
+          id={`${htmlFor}-error`}
+          role="alert"
+          className="text-micro leading-[15px] text-danger"
+        >
           {error}
         </p>
       ) : null}
