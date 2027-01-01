@@ -138,6 +138,8 @@ interface RealtimeContextValue {
   pairingPhase: ServerPairingPhase | null;
   /** Phone number attached to the current pairing attempt, if any. */
   pairingPhoneNumber: string | null;
+  /** Apply a pairing snapshot immediately (e.g. explicit refresh response). */
+  applyPairing: (snapshot: PairingSnapshot) => void;
   /** Re-read the authoritative pairing state/code from REST. */
   syncPairing: () => Promise<void>;
   typing: TypingStateMap;
@@ -215,6 +217,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   const deviceLabelRef = useRef<string | null>(null);
   const pairingPhaseRef = useRef<ServerPairingPhase | null>(null);
   const pairingPhoneRef = useRef<string | null>(null);
+  const pairingUpdatedAtRef = useRef<string | null>(null);
   const sessionTokenRef = useRef(sessionToken);
   sessionTokenRef.current = sessionToken;
   const setQrState = useCallback((next: PairingQr | null) => {
@@ -262,24 +265,31 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   /** Coalesces a burst of `sync` hints (a bridge backlog) into one delta. */
   const syncHintTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const setWhatsapp = useCallback((next: WhatsAppStatus | null) => {
-    if (!next) {
-      whatsappRef.current = null;
-      setWhatsappState(null);
-      queryClient.setQueryData(queryKeys.whatsapp, null);
-      return;
-    }
-    if (isStaleWhatsAppStatus(whatsappRef.current, next)) return;
-    if (whatsappRef.current === next) return;
-    whatsappRef.current = next;
-    setWhatsappState(next);
-    queryClient.setQueryData(queryKeys.whatsapp, next);
-    const label = pairingDeviceLabel(next);
-    if (label && label !== deviceLabelRef.current) {
-      deviceLabelRef.current = label;
-      setDeviceLabel(label);
-    }
-  }, []);
+  const applyWhatsapp = useCallback(
+    (next: WhatsAppStatus | null, force = false) => {
+      if (!next) {
+        whatsappRef.current = null;
+        setWhatsappState(null);
+        queryClient.setQueryData(queryKeys.whatsapp, null);
+        return;
+      }
+      if (!force && isStaleWhatsAppStatus(whatsappRef.current, next)) return;
+      if (whatsappRef.current === next) return;
+      whatsappRef.current = next;
+      setWhatsappState(next);
+      queryClient.setQueryData(queryKeys.whatsapp, next);
+      const label = pairingDeviceLabel(next);
+      if (label && label !== deviceLabelRef.current) {
+        deviceLabelRef.current = label;
+        setDeviceLabel(label);
+      }
+    },
+    [],
+  );
+  const setWhatsapp = useCallback(
+    (next: WhatsAppStatus | null) => applyWhatsapp(next, false),
+    [applyWhatsapp],
+  );
 
   const clearQr = useCallback(() => setQrState(null), [setQrState]);
   const clearPairingCode = useCallback(
@@ -298,11 +308,15 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           deviceLabel: deviceLabelRef.current,
           phoneNumber: pairingPhoneRef.current,
           phase: pairingPhaseRef.current,
+          pairingUpdatedAt: pairingUpdatedAtRef.current,
         },
         incoming,
       );
       if (live.status && live.status !== whatsappRef.current) {
-        setWhatsapp(live.status);
+        // A synthesized pairing phase (failed/expired/linked/abandoned) may
+        // tie the real status timestamp; merge already vetted it, so bypass
+        // the sequence-based stale guard only for that verified snapshot.
+        applyWhatsapp(live.status, incoming.statusSynthesized);
       }
       if (live.pairingCode !== pairingCodeRef.current) {
         setPairingCodeState(live.pairingCode);
@@ -319,14 +333,17 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
       if (live.phase !== pairingPhaseRef.current) {
         setPairingPhaseState(live.phase);
       }
+      if (live.pairingUpdatedAt !== pairingUpdatedAtRef.current) {
+        pairingUpdatedAtRef.current = live.pairingUpdatedAt;
+      }
     },
     [
+      applyWhatsapp,
       setDeviceLabelState,
       setPairingCodeState,
       setPairingPhaseState,
       setPairingPhoneState,
       setQrState,
-      setWhatsapp,
     ],
   );
 
@@ -1380,6 +1397,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
       setDeviceLabelState(null);
       setPairingPhaseState(null);
       setPairingPhoneState(null);
+      pairingUpdatedAtRef.current = null;
     }
   }, [
     enabled,
@@ -1398,6 +1416,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     setDeviceLabelState(null);
     setPairingPhaseState(null);
     setPairingPhoneState(null);
+    pairingUpdatedAtRef.current = null;
   }, [
     dataEpoch,
     sessionToken,
@@ -1458,6 +1477,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
       pairingDeviceLabel: deviceLabel,
       pairingPhase,
       pairingPhoneNumber: pairingPhone,
+      applyPairing: applyPairingSnapshot,
       syncPairing,
       typing,
       clearTyping,
@@ -1471,6 +1491,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
       markSynced,
     }),
     [
+      applyPairingSnapshot,
       clearQr,
       clearPairingCode,
       clearTyping,

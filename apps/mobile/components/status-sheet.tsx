@@ -9,7 +9,7 @@ import { useRealtime } from "@/lib/realtime";
 import { useCachedAccounts } from "@/lib/use-beta";
 import { colors } from "@/lib/theme";
 import type { SyncPhase } from "@/lib/types";
-import { pairingDeviceLabel } from "@/lib/pairing";
+import { pairingDeviceLabel, pairingPhoneLabel } from "@/lib/pairing";
 import { whatsappUiState } from "@/lib/whatsapp-status";
 import { AppText } from "./ui/app-text";
 import { Icon } from "./ui/icons";
@@ -299,7 +299,7 @@ export function StatusStrip({ compact = false }: { compact?: boolean }) {
               <AppText variant="meta" color={colors.moss}>
                 {whatsapp}
                 {realtime.whatsapp?.phone_number
-                  ? ` · ${formatPhone(realtime.whatsapp.phone_number)}`
+                  ? ` · ${pairingPhoneLabel(realtime.whatsapp.phone_number) ?? realtime.whatsapp.phone_number}`
                   : ""}
                 {whatsappUi === "connected" && whatsappDevice
                   ? ` · ${whatsappDevice}`

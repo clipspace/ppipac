@@ -1992,10 +1992,31 @@ export const api = {
     return answer.status;
   },
 
-  logoutWhatsApp: (): Promise<WhatsAppStatus> =>
-    guarded(() =>
-      requireClient().post<WhatsAppStatus>(`${API}/whatsapp/logout`),
-    ),
+  /**
+   * Unlink WhatsApp. The server answers `{ok, pairing}` (idle), not a status;
+   * normalize it into a disconnected snapshot so callers never inject a
+   * malformed object into the realtime status cache.
+   */
+  logoutWhatsApp: async (): Promise<PairingSnapshot> => {
+    const raw = await guarded(() =>
+      requireClient().post<unknown>(`${API}/whatsapp/logout`),
+    );
+    const snapshot = normalizePairingSnapshot(raw);
+    if (snapshot.status !== null) return snapshot;
+    return {
+      ...snapshot,
+      status: {
+        state: "disconnected",
+        connected: false,
+        phone_number: null,
+        last_error: null,
+        last_error_code: "logged_out",
+        updated_at: new Date().toISOString(),
+      } as WhatsAppStatus,
+      phase: snapshot.phase ?? "idle",
+      statusSynthesized: true,
+    };
+  },
 
   /* ------------------------------------------------------------------- SMS */
 

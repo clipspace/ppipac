@@ -9,8 +9,9 @@
  */
 import type { WhatsAppStatus } from "@ppipac/contracts";
 
-import { formatCountdown } from "./format";
+import { formatCountdown, formatPhone } from "./format";
 import { translateCurrent, type TranslationKey } from "./i18n/locales";
+import { toInternationalDigits } from "./phone";
 import type { PairingCode, PairingQr } from "./types";
 import {
   isStaleWhatsAppStatus,
@@ -46,6 +47,31 @@ export interface PairingQrView {
 /** Seconds left and a `0:47` label for the countdown line. */
 export function pairingCountdown(view: PairingView): string {
   return formatCountdown(view.secondsLeft);
+}
+
+/** Formats a server-stored phone number that may arrive as bare digits. */
+export function pairingPhoneLabel(
+  value: string | null | undefined,
+): string | null {
+  const raw = (value ?? "").trim();
+  if (!raw) return null;
+  const withPlus = raw.startsWith("+") ? raw : `+${raw.replace(/\D/g, "")}`;
+  return formatPhone(withPlus);
+}
+
+/**
+ * Resolve a typed national/local number with the selected country code for a
+ * pairing refresh/retry. Server-normalized numbers already carry the country
+ * code (with or without `+`) and stay unchanged.
+ */
+export function pairingInputDigits(
+  raw: string | null | undefined,
+  region: string,
+): string {
+  const value = (raw ?? "").trim();
+  if (!value) return "";
+  if (value.startsWith("+")) return value.replace(/\D/g, "");
+  return toInternationalDigits(value, region).replace(/\D/g, "");
 }
 
 export function formatPairingCode(code: string): string {
@@ -419,6 +445,32 @@ export function pairingScreenBranch(
  * Recoverable pairing state (GET /whatsapp/pairing and WS replay)
  * ---------------------------------------------------------------------- */
 
+/** True when an open pairing attempt should be abandoned on screen exit. */
+export function pairingAttemptIsActive(input: {
+  connected: boolean;
+  stopped: boolean;
+  phase: ServerPairingPhase | null;
+  hasCode: boolean;
+  hasQr: boolean;
+}): boolean {
+  if (input.connected || input.stopped) return false;
+  if (
+    input.phase === "failed" ||
+    input.phase === "expired" ||
+    input.phase === "abandoned" ||
+    input.phase === "linked"
+  ) {
+    return false;
+  }
+  return (
+    input.phase === "starting" ||
+    input.phase === "code_ready" ||
+    input.phase === "qr" ||
+    input.hasCode ||
+    input.hasQr
+  );
+}
+
 export type ServerPairingPhase =
   | "idle"
   | "starting"
@@ -442,6 +494,8 @@ export interface PairingSnapshot {
   deviceLabelPresent: boolean;
   phoneNumber: string | null;
   phase: ServerPairingPhase | null;
+  /** Server `updated_at` of the pairing payload, for out-of-order replay. */
+  updatedAt: string | null;
 }
 
 export interface PairingLiveState {
@@ -451,6 +505,7 @@ export interface PairingLiveState {
   deviceLabel: string | null;
   phoneNumber: string | null;
   phase: ServerPairingPhase | null;
+  pairingUpdatedAt: string | null;
 }
 
 function recordOf(value: unknown): Record<string, unknown> | null {
@@ -696,6 +751,7 @@ export function normalizePairingSnapshot(
       deviceLabelPresent: false,
       phoneNumber: null,
       phase: null,
+      updatedAt: null,
     };
   }
 
@@ -903,6 +959,12 @@ export function normalizePairingSnapshot(
     }
   }
 
+  const updatedAt =
+    isoFromExpiry(root.updated_at ?? root.updatedAt) ??
+    isoFromExpiry(pairingContainer?.updated_at ?? pairingContainer?.updatedAt) ??
+    isoFromExpiry(statusRecord?.updated_at ?? statusRecord?.updatedAt) ??
+    null;
+
   return {
     status: normalizedStatus,
     statusSynthesized,
@@ -914,6 +976,7 @@ export function normalizePairingSnapshot(
     deviceLabelPresent,
     phoneNumber: phone,
     phase,
+    updatedAt,
   };
 }
 
@@ -936,6 +999,17 @@ export function mergePairingSnapshot(
     !Number.isFinite(incomingMs) ||
     !Number.isFinite(currentMs) ||
     incomingMs >= currentMs;
+  const incomingSnapshotMs = incoming.updatedAt
+    ? Date.parse(incoming.updatedAt)
+    : Number.NaN;
+  const currentSnapshotMs = current.pairingUpdatedAt
+    ? Date.parse(current.pairingUpdatedAt)
+    : Number.NaN;
+  const snapshotNotOlder =
+    !Number.isFinite(incomingSnapshotMs) ||
+    !Number.isFinite(currentSnapshotMs) ||
+    incomingSnapshotMs >= currentSnapshotMs;
+
   let status =
     incoming.status &&
     (!isStaleWhatsAppStatus(current.status, incoming.status) ||
@@ -956,24 +1030,69 @@ export function mergePairingSnapshot(
       sequence: current.status.sequence,
     };
   }
-  let pairingCode = incoming.pairingCodePresent
-    ? incoming.pairingCode
-    : current.pairingCode;
-  let qr = incoming.qrPresent ? incoming.qr : current.qr;
+
+  let pairingCode = current.pairingCode;
+  if (incoming.pairingCodePresent) {
+    const sameCode =
+      pairingCode !== null &&
+      incoming.pairingCode !== null &&
+      pairingCode.code === incoming.pairingCode.code &&
+      pairingCode.expires_at === incoming.pairingCode.expires_at;
+    if (sameCode) {
+      pairingCode = incoming.pairingCode;
+    } else if (incoming.pairingCode === null) {
+      if (snapshotNotOlder) pairingCode = null;
+    } else if (snapshotNotOlder) {
+      pairingCode = incoming.pairingCode;
+    }
+  }
+  let qr = current.qr;
+  if (incoming.qrPresent) {
+    const sameQr =
+      qr !== null &&
+      incoming.qr !== null &&
+      qr.qr === incoming.qr.qr &&
+      qr.expires_at === incoming.qr.expires_at;
+    if (sameQr) {
+      qr = incoming.qr;
+    } else if (incoming.qr === null) {
+      if (snapshotNotOlder) qr = null;
+    } else if (snapshotNotOlder) {
+      qr = incoming.qr;
+    }
+  }
   const ui = whatsappUiState(status);
   if (ui === "connected" || ui === "disconnected" || ui === "error") {
     pairingCode = null;
     qr = null;
   }
-  const deviceLabel = incoming.deviceLabelPresent
-    ? incoming.deviceLabel
-    : current.deviceLabel;
-  const phoneNumber = incoming.phoneNumber ?? current.phoneNumber;
-  let phase = incoming.phase ?? current.phase;
+  const deviceLabel = !snapshotNotOlder
+    ? current.deviceLabel
+    : incoming.deviceLabelPresent
+      ? incoming.deviceLabel
+      : current.deviceLabel;
+  const phoneNumber = !snapshotNotOlder
+    ? current.phoneNumber
+    : incoming.phoneNumber ?? current.phoneNumber;
+  let phase = !snapshotNotOlder
+    ? current.phase
+    : incoming.phase ?? current.phase;
   if (incoming.phase === null) {
     if (ui === "connected") phase = "linked";
     else if (ui === "reconnecting") phase = "linked";
     else if (ui === "pairing" && phase === null) phase = "starting";
   }
-  return { status, pairingCode, qr, deviceLabel, phoneNumber, phase };
+  const pairingUpdatedAt =
+    incoming.updatedAt && snapshotNotOlder
+      ? incoming.updatedAt
+      : current.pairingUpdatedAt;
+  return {
+    status,
+    pairingCode,
+    qr,
+    deviceLabel,
+    phoneNumber,
+    phase,
+    pairingUpdatedAt,
+  };
 }

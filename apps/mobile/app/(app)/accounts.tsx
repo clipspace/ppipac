@@ -58,7 +58,7 @@ import {
   type Rect,
 } from "@/lib/add-apps";
 import { api, describeError } from "@/lib/api";
-import { pairingDeviceLabel } from "@/lib/pairing";
+import { pairingDeviceLabel, pairingPhoneLabel } from "@/lib/pairing";
 import { isExperimentalSource } from "@/lib/source-brand";
 import {
   accountStatusLabel,
@@ -1921,7 +1921,8 @@ export default function AccountsScreen() {
               ? whatsappDevice
                 ? t("connect.linkedDevice", { device: whatsappDevice })
                 : whatsapp?.phone_number
-                  ? formatPhone(whatsapp.phone_number)
+                  ? (pairingPhoneLabel(whatsapp.phone_number) ??
+                    whatsapp.phone_number)
                   : t("accounts.linked")
               : whatsappUi === "reconnecting"
                 ? t("status.stateReconnecting")

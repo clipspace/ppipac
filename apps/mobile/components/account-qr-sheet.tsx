@@ -120,6 +120,7 @@ export function AccountQrSheet({
     let timer: ReturnType<typeof setTimeout> | null = null;
     let current = flow;
     const poll = async () => {
+      if (!qrShouldPoll(current, Date.now())) return;
       try {
         const status = await api.accountLoginQr(id);
         if (!live) return;

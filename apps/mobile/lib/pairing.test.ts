@@ -8,6 +8,9 @@ import {
   pairingDeviceLabel,
   pairingFailureCopy,
   pairingFlowPhase,
+  pairingInputDigits,
+  pairingAttemptIsActive,
+  pairingPhoneLabel,
   pairingQrView,
   pairingRequestFailure,
   pairingScreenBranch,
@@ -48,6 +51,7 @@ function live(overrides: Partial<PairingLiveState> = {}): PairingLiveState {
     deviceLabel: null,
     phoneNumber: null,
     phase: null,
+    pairingUpdatedAt: null,
     ...overrides,
   };
 }
@@ -598,6 +602,84 @@ describe("mergePairingSnapshot recovery and WS replay", () => {
     expect(stopped.pairingCode).toBeNull();
     expect(stopped.qr).toBeNull();
     expect(stopped.phase).toBe("abandoned");
+  });
+
+  it("preserves the selected country code for national-format retries", () => {
+    expect(pairingInputDigits("777 123 456", "CZ")).toBe("420777123456");
+    expect(pairingInputDigits("+420 777 123 456", "CZ")).toBe("420777123456");
+    expect(pairingInputDigits("420792266256", "CZ")).toBe("420792266256");
+    expect(pairingInputDigits("", "CZ")).toBe("");
+    expect(pairingPhoneLabel("420792266256")).toBe("+420 792 266 256");
+    expect(pairingPhoneLabel("+420792266256")).toBe("+420 792 266 256");
+    expect(pairingPhoneLabel(null)).toBeNull();
+  });
+
+  it("ignores an older HTTP snapshot after a newer code or phase", () => {
+    const current = live({
+      pairingCode: code({ code: "NEWCODE1", expires_at: new Date(EXPIRES + 60_000).toISOString() }),
+      status: status({ updated_at: new Date(T0 + 20_000).toISOString() }),
+      phase: "code_ready",
+      pairingUpdatedAt: new Date(T0 + 20_000).toISOString(),
+    });
+    const stale = normalizePairingSnapshot(
+      {
+        phase: "code_ready",
+        code: "OLDCODE1",
+        phone_number: "+420792266256",
+        expires_at: new Date(EXPIRES).toISOString(),
+        updated_at: new Date(T0 + 5_000).toISOString(),
+      },
+      T0,
+    );
+    const merged = mergePairingSnapshot(current, stale);
+    expect(merged.pairingCode?.code).toBe("NEWCODE1");
+    expect(merged.phase).toBe("code_ready");
+    expect(merged.pairingUpdatedAt).toBe(new Date(T0 + 20_000).toISOString());
+
+    const staleClear = normalizePairingSnapshot(
+      {
+        phase: "abandoned",
+        code: null,
+        updated_at: new Date(T0 + 6_000).toISOString(),
+      },
+      T0,
+    );
+    const kept = mergePairingSnapshot(current, staleClear);
+    expect(kept.pairingCode?.code).toBe("NEWCODE1");
+    expect(kept.phase).toBe("code_ready");
+
+    const newer = normalizePairingSnapshot(
+      {
+        phase: "code_ready",
+        code: "FRESH999",
+        phone_number: "+420792266256",
+        expires_at: new Date(EXPIRES + 120_000).toISOString(),
+        updated_at: new Date(T0 + 25_000).toISOString(),
+      },
+      T0 + 25_000,
+    );
+    const next = mergePairingSnapshot(current, newer);
+    expect(next.pairingCode?.code).toBe("FRESH999");
+    expect(next.pairingUpdatedAt).toBe(new Date(T0 + 25_000).toISOString());
+  });
+
+  it("abandons a pairing recovered from the server when leaving the screen", () => {
+    const base = {
+      connected: false,
+      stopped: false,
+      phase: null as null | "starting" | "code_ready" | "qr" | "failed" | "expired" | "abandoned" | "linked",
+      hasCode: false,
+      hasQr: false,
+    };
+    expect(pairingAttemptIsActive({ ...base, phase: "code_ready", hasCode: true })).toBe(true);
+    expect(pairingAttemptIsActive({ ...base, phase: "qr", hasQr: true })).toBe(true);
+    expect(pairingAttemptIsActive(base)).toBe(false);
+    expect(pairingAttemptIsActive({ ...base, phase: "failed" })).toBe(false);
+    expect(pairingAttemptIsActive({ ...base, phase: "expired" })).toBe(false);
+    expect(pairingAttemptIsActive({ ...base, phase: "abandoned" })).toBe(false);
+    expect(pairingAttemptIsActive({ ...base, phase: "linked" })).toBe(false);
+    expect(pairingAttemptIsActive({ ...base, phase: "code_ready", stopped: true, hasCode: true })).toBe(false);
+    expect(pairingAttemptIsActive({ ...base, phase: "linked", connected: true })).toBe(false);
   });
 
   it("reads only a server/bridge provided device label", () => {

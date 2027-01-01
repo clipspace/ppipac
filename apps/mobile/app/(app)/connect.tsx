@@ -26,10 +26,13 @@ import { api, describeError } from "@/lib/api";
 import { formatCountdown, formatPhone } from "@/lib/format";
 import { useI18n, type I18nValue } from "@/lib/i18n";
 import {
+  pairingAttemptIsActive,
   pairingCountdown,
   pairingDeviceLabel as readDeviceLabel,
   pairingFailureCopy,
   pairingFlowPhase,
+  pairingInputDigits,
+  pairingPhoneLabel,
   pairingQrView,
   pairingRequestFailure,
   pairingScreenBranch,
@@ -128,6 +131,7 @@ export default function ConnectScreen() {
     pairingDeviceLabel: reportedDeviceLabel,
     pairingPhase,
     pairingPhoneNumber,
+    applyPairing,
     syncPairing,
   } = realtime;
 
@@ -169,9 +173,12 @@ export default function ConnectScreen() {
   // Recover the phone number from a restarted/reloaded pairing code or server
   // pairing phase so the input survives a refresh or app reload.
   useEffect(() => {
-    const restored =
+    const raw =
       pairingCode?.phone_number?.trim() || pairingPhoneNumber?.trim();
-    if (!restored) return;
+    if (!raw) return;
+    const digits = raw.replace(/\D/g, "");
+    const restored =
+      raw.startsWith("+") || digits.length < 8 ? raw : `+${digits}`;
     setLastPhone((current) => current ?? restored);
     setPhone((current) =>
       current.trim() === "" ? restored : current,
@@ -242,7 +249,7 @@ export default function ConnectScreen() {
   const deviceLabel = reportedDeviceLabel ?? readDeviceLabel(whatsapp);
   const linkedDeviceLabel =
     deviceLabel ??
-    (whatsapp?.phone_number ? formatPhone(whatsapp.phone_number) : null);
+    pairingPhoneLabel(whatsapp?.phone_number);
   const qrSize = Math.min(240, width - 140);
   const platform = pairingPlatform(Platform.OS);
 
@@ -259,6 +266,30 @@ export default function ConnectScreen() {
   const latestStatus = useRef(whatsapp);
   latestStatus.current = whatsapp;
   if (connected) pairingAttempt.current = false;
+
+  // A pairing recovered on mount/resume/WS replay is still an active attempt:
+  // leaving the screen must abandon it just like a locally started one.
+  useEffect(() => {
+    const active = pairingAttemptIsActive({
+      connected,
+      stopped,
+      phase: pairingPhase,
+      hasCode: pairingCode !== null,
+      hasQr: qr !== null,
+    });
+    if (active) {
+      pairingAttempt.current = true;
+    } else if (
+      connected ||
+      stopped ||
+      pairingPhase === "failed" ||
+      pairingPhase === "expired" ||
+      pairingPhase === "abandoned" ||
+      pairingPhase === "linked"
+    ) {
+      pairingAttempt.current = false;
+    }
+  }, [connected, stopped, pairingPhase, pairingCode, qr]);
 
   useEffect(() => {
     if (!connected) return;
@@ -291,19 +322,24 @@ export default function ConnectScreen() {
       }
       try {
         let nextStatus: WhatsAppStatus | null = null;
+        let applied = false;
         if (request?.phoneNumber !== undefined) {
           const snapshot = await api.refreshWhatsAppPairing({
             phoneNumber: request.phoneNumber,
             ...(request.replace ? { replace: true } : {}),
           });
           if (seq !== attemptSeq.current) return;
+          // Apply the code/status from the refresh response immediately; a
+          // missed WS event or failing follow-up GET cannot lose it.
+          applyPairing(snapshot);
+          applied = true;
           nextStatus = snapshot.status;
         } else {
           nextStatus = await api.startWhatsApp(request);
           if (seq !== attemptSeq.current) return;
         }
-        if (nextStatus) setWhatsapp(nextStatus);
-        // The code/QR may arrive over WS or already be recoverable via REST.
+        if (nextStatus && !applied) setWhatsapp(nextStatus);
+        // Reconcile and ask for a WS replay in the background.
         void syncPairing();
       } catch (cause) {
         if (seq !== attemptSeq.current) return;
@@ -312,7 +348,7 @@ export default function ConnectScreen() {
         if (seq === attemptSeq.current) setStarting(false);
       }
     },
-    [clearPairingCode, clearQr, setWhatsapp, syncPairing],
+    [applyPairing, clearPairingCode, clearQr, setWhatsapp, syncPairing],
   );
 
   async function requestCodeFor(digits: string) {
@@ -461,15 +497,12 @@ export default function ConnectScreen() {
       await requestQr();
       return;
     }
-    const known =
-      codeView?.phoneNumber ??
-      whatsapp?.phone_number ??
-      lastPhone ??
-      (resolved === "" ? "" : `+${resolved}`);
-    const digits = known.replace(/\D/g, "");
+    const known = codeView?.phoneNumber ?? whatsapp?.phone_number ?? null;
+    const digits = known
+      ? digitsOf(known)
+      : phoneInputDigits(lastPhone) || resolved;
     if (digits.length < 8) {
       showPhoneForm();
-      setPhone(lastPhone ?? "");
       return;
     }
     await requestCodeFor(digits);
@@ -530,8 +563,8 @@ export default function ConnectScreen() {
             setError(null);
             void api
               .logoutWhatsApp()
-              .then((status) => {
-                setWhatsapp(status);
+              .then((snapshot) => {
+                applyPairing(snapshot);
                 clearQr();
                 clearPairingCode();
                 setShowQr(false);
@@ -545,7 +578,7 @@ export default function ConnectScreen() {
         },
       ],
     });
-  }, [clearPairingCode, clearQr, dialog, setWhatsapp, t]);
+  }, [applyPairing, clearPairingCode, clearQr, dialog, t]);
 
   const whatsappUi = whatsappUiState(whatsapp);
   const pairing = isWhatsAppPairing(whatsapp);
@@ -559,12 +592,18 @@ export default function ConnectScreen() {
     return (raw ?? "").replace(/\D/g, "");
   }
 
-  /** Digits from the recovered code/number, then the typed input. */
+  /** Resolve a typed national/local number with the selected country code. */
+  function phoneInputDigits(raw: string | null | undefined): string {
+    return pairingInputDigits(raw, country.region);
+  }
+
+  /** Digits from the server-normalized number, then the typed input. */
   function knownPhoneDigits(): string {
     return (
       digitsOf(codeView?.phoneNumber) ||
-      digitsOf(lastPhone) ||
       digitsOf(whatsapp?.phone_number) ||
+      digitsOf(pairingPhoneNumber) ||
+      phoneInputDigits(lastPhone) ||
       resolved
     );
   }
@@ -647,7 +686,10 @@ export default function ConnectScreen() {
             />
             <AppText variant="body">{statusWord(whatsapp, t)}</AppText>
             {whatsapp?.phone_number ? (
-              <AppText variant="meta">{formatPhone(whatsapp.phone_number)}</AppText>
+              <AppText variant="meta">
+                {pairingPhoneLabel(whatsapp.phone_number) ??
+                  whatsapp.phone_number}
+              </AppText>
             ) : null}
           </View>
           <AppText variant="statement" style={styles.statement}>
@@ -817,7 +859,8 @@ export default function ConnectScreen() {
             </AppText>
             {codeView.phoneNumber ? (
               <AppText variant="meta" color={colors.moss}>
-                {formatPhone(codeView.phoneNumber)}
+                {pairingPhoneLabel(codeView.phoneNumber) ??
+                  codeView.phoneNumber}
               </AppText>
             ) : null}
             <Button variant="outline" onPress={cancelAttempt}>

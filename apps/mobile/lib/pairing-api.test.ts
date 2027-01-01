@@ -186,6 +186,28 @@ describe("WhatsApp pairing API client", () => {
     expect(snapshot?.pairingCode?.code).toBe("ABCD2345");
   });
 
+  it("normalizes logout's pairing-only answer into a disconnected snapshot", async () => {
+    const fetchMock = answer({
+      ok: true,
+      pairing: {
+        ...pairingBody,
+        phase: "idle",
+        active: false,
+        code: null,
+        expires_at: null,
+      },
+    });
+    const snapshot = await api.logoutWhatsApp();
+    expect(lastCall(fetchMock)).toEqual({
+      path: "/api/v1/whatsapp/logout",
+      method: "POST",
+      body: null,
+    });
+    expect(snapshot.status?.state).toBe("disconnected");
+    expect(snapshot.status?.connected).toBe(false);
+    expect(snapshot.phase).toBe("idle");
+  });
+
   it("abandons with POST /whatsapp/stop and returns the status", async () => {
     const fetchMock = answerInOrder([
       {
