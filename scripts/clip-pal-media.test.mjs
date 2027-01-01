@@ -2,15 +2,9 @@
 // path safety, image header dimensions and prompt metadata descriptors.
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
 
 import {
-  CONTEXT_SQL,
-  INCOMING_SQL,
   MAX_VISION_IMAGES,
   attachmentsFromRow,
   describeAttachment,
@@ -18,25 +12,23 @@ import {
   imageDataUrl,
   imageDimensions,
   isValidMediaId,
-  mediaFilePath,
+  mediaApiPath,
   normalizeAttachmentKind,
   parseImageHeader,
   parseMessageRow,
   sanitizeFileName,
 } from "./lib/clip-pal-media.mjs";
-import { sqliteQuery } from "./lib/clip-pal-model.mjs";
-
 /* ------------------------------------------------------------------------- */
 /* Paths and kinds                                                           */
 /* ------------------------------------------------------------------------- */
 
-test("mediaFilePath: joins the vault media dir and rejects traversal ids", () => {
+test("mediaApiPath: maps media ids to the internal route and rejects bad ids", () => {
   assert.equal(
-    mediaFilePath("/data/users/clippal/messages.db", "1234-abcd_ef"),
-    "/data/users/clippal/media/1234-abcd_ef",
+    mediaApiPath("1234-abcd_ef"),
+    "/internal/agent/clip-pal/media/1234-abcd_ef",
   );
   for (const bad of ["", "../x", "a/b", "a\\b", null, undefined, "x".repeat(129)]) {
-    assert.equal(mediaFilePath("/data/users/clippal/messages.db", bad), null);
+    assert.equal(mediaApiPath(bad), null);
     assert.equal(isValidMediaId(bad), false);
   }
   assert.equal(isValidMediaId("1234-abcd_ef"), true);
@@ -94,71 +86,6 @@ test("attachmentsFromRow + parseMessageRow: caption optional, media fields kept"
   assert.equal(broken.attachments[0].kind, "video");
   assert.equal(broken.attachments[0].mediaId, null);
   assert.deepEqual(attachmentsFromRow(null), []);
-});
-
-/* ------------------------------------------------------------------------- */
-/* Real SQLite query shape                                                   */
-/* ------------------------------------------------------------------------- */
-
-test("INCOMING_SQL/CONTEXT_SQL: picks text and attachment-only rows, joins media", () => {
-  const dir = mkdtempSync(join(tmpdir(), "clip-pal-media-"));
-  const db = join(dir, "messages.db");
-  const script = `
-import sqlite3, sys
-db = sys.argv[1]
-c = sqlite3.connect(db)
-c.executescript("""
-CREATE TABLE chats (id TEXT PRIMARY KEY, remote_id TEXT);
-CREATE TABLE media (id TEXT PRIMARY KEY, kind TEXT, mime_type TEXT, file_name TEXT,
-  size_bytes INTEGER, width INTEGER, height INTEGER, duration_ms INTEGER);
-CREATE TABLE messages (
-  id TEXT PRIMARY KEY, chat_id TEXT, direction TEXT, kind TEXT, text TEXT,
-  media_id TEXT, timestamp INTEGER, sender_name TEXT
-);
-INSERT INTO chats VALUES ('dm', 'ppipac:dm:a:b'), ('other', 'ppipac:group:x');
-INSERT INTO media VALUES ('media-1', 'image', 'image/png', 'shot.png', 2048, 640, 480, NULL);
-INSERT INTO messages VALUES
-  ('m1', 'dm', 'incoming', 'text', 'ahoj', NULL, 1, 'Jachym'),
-  ('m2', 'dm', 'incoming', 'image', NULL, 'media-1', 2, 'Jachym'),
-  ('m3', 'dm', 'incoming', 'image', '', 'media-missing', 3, 'Jachym'),
-  ('m4', 'dm', 'incoming', 'audio', NULL, NULL, 4, 'Jachym'),
-  ('m5', 'dm', 'outgoing', 'image', NULL, 'media-1', 5, 'clippal'),
-  ('m6', 'other', 'incoming', 'text', 'skip me', NULL, 6, 'Jachym'),
-  ('m7', 'dm', 'incoming', 'text', NULL, NULL, 7, 'Jachym');
-""")
-c.commit()
-`;
-  const made = spawnSync("python3", ["-c", script, db], { encoding: "utf8" });
-  assert.equal(made.status, 0, made.stderr);
-  try {
-    const incoming = sqliteQuery(db, INCOMING_SQL, [0, 10]).map(parseMessageRow);
-    assert.deepEqual(
-      incoming.map((row) => row.id),
-      ["m1", "m2", "m3", "m4"],
-    );
-    assert.equal(incoming[0].attachments.length, 0);
-    const image = incoming[1];
-    assert.equal(image.text, "");
-    assert.equal(image.attachments[0].mimeType, "image/png");
-    assert.equal(image.attachments[0].fileName, "shot.png");
-    assert.equal(image.attachments[0].width, 640);
-    assert.equal(image.attachments[0].height, 480);
-    // Missing media row still arrives with the id so the agent can report it.
-    assert.equal(incoming[2].attachments[0].mediaId, "media-missing");
-    assert.equal(incoming[2].attachments[0].kind, "image");
-    assert.equal(incoming[2].attachments[0].fileName, null);
-    assert.equal(incoming[3].attachments[0].kind, "audio");
-
-    const context = sqliteQuery(db, CONTEXT_SQL, ["dm", 20]).map(parseMessageRow);
-    assert.deepEqual(
-      context.map((row) => row.id).sort(),
-      ["m1", "m2", "m3", "m4", "m5"],
-    );
-    const contextImage = context.find((row) => row.id === "m2");
-    assert.equal(contextImage.attachments[0].mediaId, "media-1");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 });
 
 /* ------------------------------------------------------------------------- */

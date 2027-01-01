@@ -31,7 +31,7 @@ use super::media_store::{Hold, MediaChange, MediaRow, MediaSettings, MediaState,
 use crate::crypto;
 use crate::db::DriveAccountRow;
 use crate::error::AppError;
-use crate::models::{from_ms, now_ms, StorageMode, User};
+use crate::models::{from_ms, now_ms, User};
 use crate::state::AppState;
 use crate::storage::{MediaBackupReadError, MediaBackupVerdict, UserPaths, UserStorage};
 
@@ -344,9 +344,6 @@ pub async fn tick(state: &AppState, now: i64) -> Result<bool, AppError> {
         let Some(user) = state.db.find_user_by_id(account.user_id).await? else {
             continue;
         };
-        if !matches!(user.storage_mode, StorageMode::Encrypted) {
-            continue;
-        }
         let ctx = Ctx {
             state,
             account,

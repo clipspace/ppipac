@@ -22,7 +22,6 @@ use uuid::Uuid;
 use super::{restore, run_backup_job, BackupJobError};
 use crate::api::AuthUser;
 use crate::error::AppError;
-use crate::models::StorageMode;
 use crate::state::AppState;
 use crate::storage::UserPaths;
 
@@ -60,8 +59,6 @@ pub struct ServerBackupStatus {
     pub can_move: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vault_locked: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub plain_mode: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -191,9 +188,8 @@ async fn get_status(
     let drive_connected = account
         .as_ref()
         .is_some_and(|account| account.token_present());
-    let plain_mode = matches!(session.user.storage_mode, StorageMode::Plain);
-    let vault_locked = !plain_mode && state.unlocks.peek_key(session.user.id).is_none();
-    let can_move = drive_configured && drive_connected && !plain_mode && !vault_locked;
+    let vault_locked = state.unlocks.peek_key(session.user.id).is_none();
+    let can_move = drive_configured && drive_connected && !vault_locked;
     let total_bytes = snapshots
         .iter()
         .fold(0_u64, |total, file| total.saturating_add(file.size_bytes));
@@ -213,17 +209,10 @@ async fn get_status(
         drive_connected,
         can_move,
         vault_locked: Some(vault_locked),
-        plain_mode: Some(plain_mode),
     }))
 }
 
 fn move_preconditions(state: &AppState, user: &crate::models::User) -> Result<(), AppError> {
-    if !matches!(user.storage_mode, StorageMode::Encrypted) {
-        return Err(AppError::conflict_code(
-            "plain_mode_unsupported",
-            "Google Drive backups are only available for encrypted vaults",
-        ));
-    }
     if !state.config.drive_configured() {
         return Err(AppError::conflict_code(
             "drive_not_configured",
@@ -341,7 +330,7 @@ pub(crate) async fn auto_move_after_unlock(state: &AppState, user_id: Uuid) {
     let Ok(Some(user)) = state.db.find_user_by_id(user_id).await else {
         return;
     };
-    if !matches!(user.storage_mode, StorageMode::Encrypted) || !state.config.drive_configured() {
+    if !state.config.drive_configured() {
         return;
     }
     let Ok(account) = state.db.get_drive_account(user_id).await else {

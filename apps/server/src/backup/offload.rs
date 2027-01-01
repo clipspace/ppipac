@@ -1099,7 +1099,6 @@ async fn cancel(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
 ) -> Result<Json<DriveBackupStatus>, AppError> {
-    super::ensure_encrypted(&session.user)?;
     state.db.end_fetch_back(session.user.id).await?;
     Ok(Json(super::status_for(&state, session.user.id).await?))
 }
@@ -1108,7 +1107,6 @@ async fn resume(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
 ) -> Result<Json<DriveBackupStatus>, AppError> {
-    super::ensure_encrypted(&session.user)?;
     state.db.resume_offloading(session.user.id).await?;
     state.backup.wake_worker();
     Ok(Json(super::status_for(&state, session.user.id).await?))
@@ -1118,7 +1116,6 @@ async fn lost(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
 ) -> Result<Json<Value>, AppError> {
-    super::ensure_encrypted(&session.user)?;
     let files: Vec<Value> = state
         .db
         .lost_files(session.user.id, 100)

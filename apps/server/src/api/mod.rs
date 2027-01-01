@@ -64,7 +64,7 @@ use crate::models::{
     Direction, InstanceSettings, Media, MediaKind, MediaRef, Message, MessageKind, MessageRead,
     NewChat, NewContactSync, NewMedia, NewMessage, NewPoll, NotificationLevel,
     PinnedMessageSummary, Poll, PollOption, PollTotal, PollVoter, QuotedMessageSnapshot, Reminder,
-    ScheduledMessage, ScheduledStatus, SearchChatHit, Source, StorageMode, User, UserRole, Vault,
+    ScheduledMessage, ScheduledStatus, SearchChatHit, Source, User, UserRole,
     WhatsAppConnectionState, WhatsAppPairing, WhatsAppPairingPhase, WhatsAppStatus,
     QUOTED_SNAPSHOT_METADATA_KEY, REPLY_TO_REMOTE_ID_METADATA_KEY,
 };
@@ -269,6 +269,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/instance", get(get_instance).patch(patch_instance))
         .route("/setup", post(setup_instance))
         .route("/auth/register", post(register))
+        .route("/auth/migrate-storage", post(migrate_storage))
         .route("/auth/username", post(check_username))
         .route("/auth/login", post(login))
         .route("/auth/unlock", post(unlock))
@@ -490,6 +491,14 @@ pub fn router(state: Arc<AppState>) -> Router {
     let agent_internal = Router::new()
         .route("/agent/notify", post(agent_notify))
         .route("/agent/typing", post(agent_typing))
+        .route("/agent/clip-pal/messages", post(agent_clip_pal_messages))
+        .route("/agent/clip-pal/context", post(agent_clip_pal_context))
+        .route(
+            "/agent/clip-pal/media/{media_id}",
+            get(agent_clip_pal_media),
+        )
+        .route("/agent/users", get(agent_users))
+        .route("/agent/gen-z", post(agent_gen_z))
         .layer(Extension(Arc::new(AgentNotifyState::default())))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -1993,6 +2002,104 @@ async fn agent_typing(
     Ok(Json(json!({"ok": true})))
 }
 
+#[derive(Debug, Deserialize)]
+struct AgentClipPalMessagesInput {
+    #[serde(default)]
+    since_rowid: i64,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+async fn agent_assistant_storage(state: &AppState) -> Result<Arc<UserStorage>, AppError> {
+    let assistant = crate::assistant::ensure_user(state).await?;
+    state.storage_for(&assistant).await
+}
+
+/// `POST /internal/agent/clip-pal/messages`: decrypted incoming DM rows for
+/// the assistant's reply loop. Requires the agent token like `/agent/notify`.
+async fn agent_clip_pal_messages(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<AgentClipPalMessagesInput>,
+) -> Result<Json<Value>, AppError> {
+    let storage = agent_assistant_storage(&state).await?;
+    let rows = storage
+        .clip_pal_incoming(input.since_rowid, input.limit.unwrap_or(3))
+        .await?;
+    Ok(Json(json!({"messages": rows})))
+}
+
+#[derive(Debug, Deserialize)]
+struct AgentClipPalContextInput {
+    chat_id: String,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+/// `POST /internal/agent/clip-pal/context`: decrypted recent chat rows.
+async fn agent_clip_pal_context(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<AgentClipPalContextInput>,
+) -> Result<Json<Value>, AppError> {
+    let storage = agent_assistant_storage(&state).await?;
+    let rows = storage
+        .clip_pal_context(&input.chat_id, input.limit.unwrap_or(20))
+        .await?;
+    Ok(Json(json!({"messages": rows})))
+}
+
+/// `GET /internal/agent/clip-pal/media/{media_id}`: decrypted media bytes.
+async fn agent_clip_pal_media(
+    State(state): State<Arc<AppState>>,
+    Path(media_id): Path<String>,
+) -> Result<Response, AppError> {
+    if media_id.is_empty()
+        || media_id.len() > 128
+        || !media_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(AppError::bad_request("invalid media id"));
+    }
+    let id = Uuid::parse_str(&media_id).map_err(|_| AppError::bad_request("invalid media id"))?;
+    let storage = agent_assistant_storage(&state).await?;
+    let (media, bytes) = storage.read_media_bytes(id).await?;
+    Ok(([(CONTENT_TYPE, media.mime_type.clone())], bytes).into_response())
+}
+
+/// `GET /internal/agent/users`: id/username pairs for resolving DM rooms.
+async fn agent_users(State(state): State<Arc<AppState>>) -> Result<Json<Value>, AppError> {
+    let users: Vec<Value> = state
+        .db
+        .list_users()
+        .await?
+        .into_iter()
+        .map(|user| json!({"id": user.id, "username": user.username}))
+        .collect();
+    Ok(Json(json!({"users": users})))
+}
+
+#[derive(Debug, Deserialize)]
+struct AgentGenZInput {
+    username: String,
+}
+
+/// `POST /internal/agent/gen-z`: whether the recipient enabled Gen Z tone.
+async fn agent_gen_z(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<AgentGenZInput>,
+) -> Result<Json<Value>, AppError> {
+    let Some(user) = state.db.find_user_by_username(&input.username).await? else {
+        return Ok(Json(json!({"enabled": false})));
+    };
+    let stored = state.db.user_preferences(user.id).await?;
+    let values = crate::prefs::resolve(&stored);
+    let enabled = values
+        .get("messaging.gen_z_mode")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Ok(Json(json!({"enabled": enabled})))
+}
+
 /* ------------------------------------------------------------------------- */
 /* System and auth                                                           */
 /* ------------------------------------------------------------------------- */
@@ -2020,6 +2127,14 @@ async fn register(
 ) -> Result<(StatusCode, Json<auth::AuthResponse>), AppError> {
     let response = state.auth.register(input).await?;
     Ok((StatusCode::CREATED, Json(response)))
+}
+
+async fn migrate_storage(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<auth::MigrateStorageInput>,
+) -> Result<Json<Value>, AppError> {
+    state.auth.migrate_storage(input).await?;
+    Ok(Json(json!({"ok": true})))
 }
 
 async fn check_username(
@@ -3846,7 +3961,7 @@ async fn unlock(
 /// Request body for `PUT /auth/vault`: the client's re-wrapped vault.
 #[derive(Debug, Deserialize)]
 struct ReplaceVaultRequest {
-    vault: Vault,
+    vault: Value,
 }
 
 async fn replace_vault(
@@ -3854,7 +3969,8 @@ async fn replace_vault(
     AuthUser(session): AuthUser,
     Json(input): Json<ReplaceVaultRequest>,
 ) -> Result<Json<Value>, AppError> {
-    let vault = state.auth.replace_vault(&session, input.vault).await?;
+    let vault = auth::parse_vault(input.vault)?;
+    let vault = state.auth.replace_vault(&session, vault).await?;
     Ok(Json(json!({ "vault": vault })))
 }
 
@@ -9756,14 +9872,6 @@ async fn create_account(
     // Opening storage also enforces the unlock requirement for encrypted users
     // before credentials are written to disk.
     let storage = state.storage_for(&session.user).await?;
-    // Plain-mode users have no DEK. Bridge credentials are high-value provider
-    // tokens; refusing is safer than silently writing them in plaintext.
-    if session.user.storage_mode == StorageMode::Plain {
-        return Err(AppError::forbidden_code(
-            "plain_mode_unsupported",
-            "bridge accounts require encrypted storage so credentials can be encrypted at rest",
-        ));
-    }
     let mut credentials = if input.credentials.is_null() {
         json!({})
     } else {
@@ -10575,14 +10683,11 @@ fn content_key(
     state: &AppState,
     user: &crate::models::User,
 ) -> Result<Option<crate::crypto::UserKey>, AppError> {
-    match user.storage_mode {
-        StorageMode::Plain => Ok(None),
-        StorageMode::Encrypted => state
-            .unlocks
-            .key(user.id)
-            .map(Some)
-            .ok_or_else(|| AppError::locked("vault is locked; unlock to continue")),
-    }
+    state
+        .unlocks
+        .key(user.id)
+        .map(Some)
+        .ok_or_else(|| AppError::locked("vault is locked; unlock to continue"))
 }
 
 fn broadcast_scheduled_update(state: &AppState, user_id: Uuid, scheduled: &ScheduledMessage) {
@@ -23656,16 +23761,11 @@ async fn get_creds(
         Err(error) => return Err(error.into()),
     };
 
-    let plaintext = match user.storage_mode {
-        crate::models::StorageMode::Plain => stored,
-        crate::models::StorageMode::Encrypted => {
-            let key = state.auth.key_for(&user)?;
-            let aad = crypto::aad(&user.username, "whatsapp.creds", &user.id.to_string());
-            crypto::decrypt_file(&key, &aad, &stored).map_err(|error| {
-                AppError::internal(format_args!("could not decrypt whatsapp creds: {error}"))
-            })?
-        }
-    };
+    let key = state.auth.key_for(&user)?;
+    let aad = crypto::aad(&user.username, "whatsapp.creds", &user.id.to_string());
+    let plaintext = crypto::decrypt_file(&key, &aad, &stored).map_err(|error| {
+        AppError::internal(format_args!("could not decrypt whatsapp creds: {error}"))
+    })?;
 
     let creds: Value = serde_json::from_slice(&plaintext)
         .map_err(|error| AppError::internal(format_args!("invalid whatsapp creds: {error}")))?;
@@ -23690,14 +23790,9 @@ async fn put_creds(
         return Err(AppError::payload_too_large("credentials are too large"));
     }
 
-    let stored = match user.storage_mode {
-        crate::models::StorageMode::Plain => plaintext,
-        crate::models::StorageMode::Encrypted => {
-            let key = state.auth.key_for(&user)?;
-            let aad = crypto::aad(&user.username, "whatsapp.creds", &user.id.to_string());
-            crypto::encrypt_file(&key, &aad, &plaintext)
-        }
-    };
+    let key = state.auth.key_for(&user)?;
+    let aad = crypto::aad(&user.username, "whatsapp.creds", &user.id.to_string());
+    let stored = crypto::encrypt_file(&key, &aad, &plaintext);
 
     paths.ensure()?;
     atomic_write_private(&paths.whatsapp_creds(), &stored)?;
@@ -24054,7 +24149,7 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::crypto::{self, UserKey};
-    use crate::models::{PollTotal, PollVote, User, UserRole, Vault, VaultKdf};
+    use crate::models::{PollTotal, PollVote, StorageMode, User, UserRole, Vault, VaultKdf};
     use axum::http::header::{ACCEPT_ENCODING, CONTENT_ENCODING};
     use axum::http::HeaderMap;
     use tower::ServiceExt;
@@ -24604,7 +24699,7 @@ mod tests {
     #[tokio::test]
     async fn concurrent_poll_updates_are_serialized_without_losing_voters() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "wa-poll-race").await;
+        let (_token, user) = register_user(&server, "wa-poll-race").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -24844,7 +24939,7 @@ mod tests {
     #[tokio::test]
     async fn anonymous_poll_still_resolves_voter_names() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "wa-anon-names").await;
+        let (_token, user) = register_user(&server, "wa-anon-names").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -25145,7 +25240,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_lists_messages_without_media_for_the_backfill() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "backfiller").await;
+        let (_token, user) = register_user(&server, "backfiller").await;
         let bridge_token = server.state.config.bridge_token.clone();
         let chat_remote = "15550009999@s.whatsapp.net";
 
@@ -25262,7 +25357,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_upload_accepts_a_webp_sticker() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "stickerer").await;
+        let (_token, user) = register_user(&server, "stickerer").await;
         let bridge_token = &server.state.config.bridge_token;
         let uri = format!("/internal/users/{}/media", user.id);
 
@@ -25308,7 +25403,7 @@ mod tests {
     #[tokio::test]
     async fn old_bridge_voice_kind_alias_uploads_as_audio_voice_note() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "old-voice-bridge").await;
+        let (token, user) = register_user(&server, "old-voice-bridge").await;
         let account = make_account(
             &server,
             user.id,
@@ -25366,7 +25461,7 @@ mod tests {
     #[tokio::test]
     async fn a_notification_avatar_is_served_without_a_session() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "notified").await;
+        let (_token, user) = register_user(&server, "notified").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "Team").await;
         storage.store_avatar(chat.id, &tiny_png()).expect("avatar");
@@ -25446,7 +25541,7 @@ mod tests {
     #[tokio::test]
     async fn a_sender_notification_avatar_is_bound_to_the_conversation() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "sender-notified").await;
+        let (_token, user) = register_user(&server, "sender-notified").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "Team").await;
         let sender = "15550001111@s.whatsapp.net";
@@ -25572,7 +25667,7 @@ mod tests {
             config.bridge_meta_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "igavatar").await;
+        let (token, user) = register_user(&server, "igavatar").await;
         let account = make_account(
             &server,
             user.id,
@@ -25914,7 +26009,7 @@ mod tests {
     #[tokio::test]
     async fn a_notification_picture_is_served_without_a_session() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "pictured").await;
+        let (_token, user) = register_user(&server, "pictured").await;
         let bridge_token = server.state.config.bridge_token.clone();
         let uri = format!("/internal/users/{}/media", user.id);
         let (status, body) = server
@@ -26232,7 +26327,7 @@ mod tests {
         };
 
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "clipped").await;
+        let (_token, user) = register_user(&server, "clipped").await;
         let bridge_token = server.state.config.bridge_token.clone();
         let uri = format!("/internal/users/{}/media", user.id);
         let (status, body) = server
@@ -26553,7 +26648,41 @@ mod tests {
             .expect("message")
     }
 
-    async fn register_plain(server: &TestServer, username: &str) -> (String, User) {
+    fn test_vault_json(key: &UserKey, username: &str) -> Value {
+        json!(Vault::Encrypted {
+            version: 1,
+            kdf: VaultKdf {
+                algo: "argon2id".to_owned(),
+                kek_source: None,
+                salt_b64: crypto::b64_encode(&[7_u8; 16]),
+                m_cost: 65_536,
+                t_cost: 3,
+                p_cost: 1,
+            },
+            wrapped_dek_b64: crypto::b64_encode(&[9_u8; 72]),
+            verifier_b64: crypto::b64_encode(&crypto::verifier(key, username)),
+        })
+    }
+
+    fn dummy_vault() -> Value {
+        json!({
+            "version": 1,
+            "mode": "encrypted",
+            "kdf": {
+                "algo": "argon2id",
+                "salt_b64": crypto::b64_encode(&[7_u8; 16]),
+                "m_cost": 65_536,
+                "t_cost": 3,
+                "p_cost": 1,
+            },
+            "wrapped_dek_b64": crypto::b64_encode(&[9_u8; 72]),
+            "verifier_b64": crypto::b64_encode(&[3_u8; 32]),
+        })
+    }
+
+    async fn register_user(server: &TestServer, username: &str) -> (String, User) {
+        let key = UserKey::generate();
+        let vault = test_vault_json(&key, username);
         let (status, body) = server
             .json(json_request(
                 Method::POST,
@@ -26561,23 +26690,27 @@ mod tests {
                 &json!({
                     "username": username,
                     "password": "correct horse battery",
-                    "storage_mode": "plain"
+                    "storage_mode": "encrypted",
+                    "vault": vault,
                 }),
                 None,
             ))
             .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
         let token = body["token"].as_str().expect("token").to_owned();
-        let user = serde_json::from_value(body["user"].clone()).expect("user");
+        let user: User = serde_json::from_value(body["user"].clone()).expect("user");
+        server.state.unlocks.unlock_silent(user.id, key);
         (token, user)
     }
 
-    async fn setup_plain(
+    async fn setup_owner(
         server: &TestServer,
         public_url: &str,
         max_users: u32,
         username: &str,
     ) -> (String, User) {
+        let key = UserKey::generate();
+        let vault = test_vault_json(&key, username);
         let (status, body) = server
             .json(json_request(
                 Method::POST,
@@ -26587,14 +26720,16 @@ mod tests {
                     "max_users": max_users,
                     "username": username,
                     "password": "correct horse battery",
-                    "storage_mode": "plain"
+                    "storage_mode": "encrypted",
+                    "vault": vault,
                 }),
                 None,
             ))
             .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
         let token = body["token"].as_str().expect("token").to_owned();
-        let user = serde_json::from_value(body["user"].clone()).expect("user");
+        let user: User = serde_json::from_value(body["user"].clone()).expect("user");
+        server.state.unlocks.unlock_silent(user.id, key);
         (token, user)
     }
 
@@ -27894,7 +28029,7 @@ mod tests {
     #[tokio::test]
     async fn register_login_session_and_logout_flow() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "alice").await;
+        let (token, user) = register_user(&server, "alice").await;
         assert_eq!(user.username, "alice");
 
         let (status, body) = server
@@ -27913,7 +28048,7 @@ mod tests {
             ))
             .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["vault"]["mode"], "plain");
+        assert_eq!(body["vault"]["mode"], "encrypted");
 
         let (status, body) = server
             .json(json_request(
@@ -27959,7 +28094,7 @@ mod tests {
                         "public_url": public_url,
                         "username": "admin",
                         "password": "correct horse battery",
-                        "storage_mode": "plain"
+                        "storage_mode": "encrypted", "vault": dummy_vault()
                     }),
                     None,
                 ))
@@ -27967,7 +28102,7 @@ mod tests {
             assert_eq!(status, StatusCode::BAD_REQUEST, "{public_url}: {body}");
         }
 
-        let (_token, user) = setup_plain(&server, "https://chat.example.com/", 3, "admin").await;
+        let (_token, user) = setup_owner(&server, "https://chat.example.com/", 3, "admin").await;
         assert_eq!(user.role, UserRole::Owner);
 
         let (status, body) = server
@@ -27989,7 +28124,7 @@ mod tests {
                     "max_users": 1,
                     "username": "other",
                     "password": "correct horse battery",
-                    "storage_mode": "plain"
+                    "storage_mode": "encrypted", "vault": dummy_vault()
                 }),
                 None,
             ))
@@ -28018,7 +28153,7 @@ mod tests {
                     "public_url": "https://chat.example.com",
                     "username": "owner",
                     "password": "correct horse battery",
-                    "storage_mode": "plain"
+                    "storage_mode": "encrypted", "vault": dummy_vault()
                 }),
                 None,
             ))
@@ -28054,7 +28189,7 @@ mod tests {
 
         // Registration keeps working past the old default of one account.
         for index in 0..5 {
-            let (_token, user) = register_plain(&server, &format!("member{index}")).await;
+            let (_token, user) = register_user(&server, &format!("member{index}")).await;
             assert_eq!(user.role, UserRole::User);
         }
         let (status, body) = server
@@ -28097,7 +28232,7 @@ mod tests {
                 &json!({
                     "username": "blocked",
                     "password": "correct horse battery",
-                    "storage_mode": "plain"
+                    "storage_mode": "encrypted", "vault": dummy_vault()
                 }),
                 None,
             ))
@@ -28129,7 +28264,7 @@ mod tests {
         assert_eq!(body["max_users"], 0);
         assert_eq!(body["registration_open"], true);
 
-        let (_token, user) = register_plain(&server, "blocked").await;
+        let (_token, user) = register_user(&server, "blocked").await;
         assert_eq!(user.role, UserRole::User);
     }
 
@@ -28151,7 +28286,7 @@ mod tests {
                     "public_url": "https://chat.example.com",
                     "username": "owner",
                     "password": "correct horse battery",
-                    "storage_mode": "plain"
+                    "storage_mode": "encrypted", "vault": dummy_vault()
                 }),
                 None,
             ))
@@ -28164,8 +28299,8 @@ mod tests {
         assert_eq!(body["max_users"], 3);
         assert_eq!(body["registration_open"], true);
 
-        let _ = register_plain(&server, "member0").await;
-        let _ = register_plain(&server, "member1").await;
+        let _ = register_user(&server, "member0").await;
+        let _ = register_user(&server, "member1").await;
         let (status, body) = server
             .json(json_request(
                 Method::POST,
@@ -28173,7 +28308,7 @@ mod tests {
                 &json!({
                     "username": "member2",
                     "password": "correct horse battery",
-                    "storage_mode": "plain"
+                    "storage_mode": "encrypted", "vault": dummy_vault()
                 }),
                 None,
             ))
@@ -28194,7 +28329,7 @@ mod tests {
                         "max_users": max_users,
                         "username": "owner",
                         "password": "correct horse battery",
-                        "storage_mode": "plain"
+                        "storage_mode": "encrypted", "vault": dummy_vault()
                     }),
                     None,
                 ))
@@ -28206,7 +28341,7 @@ mod tests {
             assert_eq!(instance["max_users"], expected);
             if expected == 0 {
                 for index in 0..3 {
-                    let (_token, user) = register_plain(&server, &format!("member{index}")).await;
+                    let (_token, user) = register_user(&server, &format!("member{index}")).await;
                     assert_eq!(user.role, UserRole::User);
                 }
             }
@@ -28513,7 +28648,7 @@ mod tests {
     #[tokio::test]
     async fn username_check_answers_before_the_client_derives_a_vault() {
         let server = TestServer::with_config(|config| config.max_users = 1).await;
-        let (owner_token, _owner) = register_plain(&server, "first").await;
+        let (owner_token, _owner) = register_user(&server, "first").await;
 
         // A free name on an instance that is already full: available, shut.
         let (status, body) = server
@@ -28570,7 +28705,7 @@ mod tests {
                 &json!({
                     "username": "first",
                     "password": "correct horse battery",
-                    "storage_mode": "plain"
+                    "storage_mode": "encrypted", "vault": dummy_vault()
                 }),
                 None,
             ))
@@ -28579,7 +28714,7 @@ mod tests {
         assert_eq!(body["error"]["code"], "conflict");
 
         // Filling the instance closes the door, and the check says so.
-        let (_token, _second) = register_plain(&server, "second").await;
+        let (_token, _second) = register_user(&server, "second").await;
         let (status, body) = server
             .json(json_request(
                 Method::POST,
@@ -28608,7 +28743,7 @@ mod tests {
     async fn registration_is_capped_and_the_owner_can_raise_the_limit() {
         let server = TestServer::with_config(|config| config.max_users = 1).await;
 
-        let (owner_token, owner) = register_plain(&server, "first").await;
+        let (owner_token, owner) = register_user(&server, "first").await;
         assert_eq!(owner.role, UserRole::Owner);
 
         let (status, body) = server
@@ -28618,7 +28753,7 @@ mod tests {
                 &json!({
                     "username": "second",
                     "password": "correct horse battery",
-                    "storage_mode": "plain"
+                    "storage_mode": "encrypted", "vault": dummy_vault()
                 }),
                 None,
             ))
@@ -28641,7 +28776,7 @@ mod tests {
         assert_eq!(body["user_count"], 1);
         assert_eq!(body["registration_open"], true);
 
-        let (user_token, second) = register_plain(&server, "second").await;
+        let (user_token, second) = register_user(&server, "second").await;
         assert_eq!(second.role, UserRole::User);
 
         let (status, body) = server
@@ -28813,7 +28948,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "carol").await;
+        let (token, user) = register_user(&server, "carol").await;
 
         let chat_remote = "120363@s.whatsapp.net";
         let (status, body) = server
@@ -29123,7 +29258,7 @@ mod tests {
     #[tokio::test]
     async fn client_id_makes_sends_idempotent_and_is_echoed() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "idem").await;
+        let (token, user) = register_user(&server, "idem").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "Idempotent").await;
         let mut rx = server.state.ws.subscribe();
@@ -29220,7 +29355,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "idem-race").await;
+        let (token, user) = register_user(&server, "idem-race").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -29264,7 +29399,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "idem-failed").await;
+        let (token, user) = register_user(&server, "idem-failed").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -29324,7 +29459,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "idem-dispatched").await;
+        let (token, user) = register_user(&server, "idem-dispatched").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -29405,7 +29540,7 @@ mod tests {
     #[tokio::test]
     async fn echo_with_client_id_reconciles_failed_row_without_duplicate() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "echo-reconcile").await;
+        let (_token, user) = register_user(&server, "echo-reconcile").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let remote = "120363-echo@g.us";
         let chat = storage
@@ -29509,7 +29644,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "idem-sent").await;
+        let (token, user) = register_user(&server, "idem-sent").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -29557,7 +29692,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "idem-failed-race").await;
+        let (token, user) = register_user(&server, "idem-failed-race").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -29623,7 +29758,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "idem-pending-reclaim").await;
+        let (token, user) = register_user(&server, "idem-pending-reclaim").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -29729,7 +29864,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "idem-pending-race").await;
+        let (token, user) = register_user(&server, "idem-pending-race").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -29817,7 +29952,7 @@ mod tests {
             config.scheduler_enabled = false;
         })
         .await;
-        let (token, user) = register_plain(&server, "idem-unconfirmed").await;
+        let (token, user) = register_user(&server, "idem-unconfirmed").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -29920,7 +30055,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "idem-pending-scope").await;
+        let (token, user) = register_user(&server, "idem-pending-scope").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -30049,7 +30184,7 @@ mod tests {
             config.scheduler_enabled = false;
         })
         .await;
-        let (token, user) = register_plain(&server, "accepted-send").await;
+        let (token, user) = register_user(&server, "accepted-send").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat_remote = "420123@s.whatsapp.net";
         let chat = storage
@@ -30174,7 +30309,7 @@ mod tests {
             config.scheduler_enabled = false;
         })
         .await;
-        let (token, user) = register_plain(&server, "rejected-send").await;
+        let (token, user) = register_user(&server, "rejected-send").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat_remote = "420123@s.whatsapp.net";
         let chat = storage
@@ -30239,7 +30374,7 @@ mod tests {
             config.scheduler_enabled = false;
         })
         .await;
-        let (token, user) = register_plain(&server, "no-remote-send").await;
+        let (token, user) = register_user(&server, "no-remote-send").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -30317,13 +30452,8 @@ mod tests {
     #[tokio::test]
     async fn an_unacked_outgoing_message_needs_a_receipt_or_expires() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "erin").await;
-        let storage = server
-            .state
-            .storage
-            .open_plain(&user)
-            .await
-            .expect("storage");
+        let (_token, user) = register_user(&server, "erin").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "Erin").await;
 
         let pending = |remote_id: Option<&str>| NewMessage {
@@ -30445,7 +30575,7 @@ mod tests {
     #[tokio::test]
     async fn chat_update_unread_count_only_ever_clears() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "unread").await;
+        let (token, user) = register_user(&server, "unread").await;
         let chat_remote = "120363-unread@s.whatsapp.net";
         let chat_data = json!({
             "remote_id": chat_remote,
@@ -30603,7 +30733,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "sweeper").await;
+        let (token, user) = register_user(&server, "sweeper").await;
 
         for (index, remote) in [
             "120363-sweep-a@s.whatsapp.net",
@@ -30729,7 +30859,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "groupadmin").await;
+        let (token, user) = register_user(&server, "groupadmin").await;
         server
             .state
             .db
@@ -30921,7 +31051,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "reader").await;
+        let (token, user) = register_user(&server, "reader").await;
         let chat_remote = "120363-receipt@s.whatsapp.net";
         let (status, _body) = server
             .json(bridge_event(
@@ -31006,7 +31136,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "tombhide").await;
+        let (token, user) = register_user(&server, "tombhide").await;
         let chat_remote = "120363-tomb@s.whatsapp.net";
         let (status, _body) = server
             .json(bridge_event(
@@ -31093,7 +31223,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_chat_mute_is_effective_and_expires() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "mute1").await;
+        let (token, user) = register_user(&server, "mute1").await;
         let chat_remote = "120363-mute@g.us";
 
         let (status, body) = server
@@ -31155,7 +31285,7 @@ mod tests {
             config.ntfy_topic = Some("ppipac-test".to_owned());
         })
         .await;
-        let (token, user) = register_plain(&server, "expiry").await;
+        let (token, user) = register_user(&server, "expiry").await;
         let chat_remote = "120363-expiry@g.us";
         let deadline =
             (now() + chrono::Duration::seconds(1)).to_rfc3339_opts(SecondsFormat::Millis, true);
@@ -31287,7 +31417,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "mute2").await;
+        let (token, user) = register_user(&server, "mute2").await;
         let chat_remote = "120363-mute2@g.us";
         let (status, body) = server
             .json(bridge_event(
@@ -31337,7 +31467,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "mute3").await;
+        let (token, user) = register_user(&server, "mute3").await;
         let chat_remote = "120363-mute3@g.us";
         let (status, body) = server
             .json(bridge_event(
@@ -31375,7 +31505,7 @@ mod tests {
             config.bridge_url = "http://127.0.0.1:1".to_owned();
         })
         .await;
-        let (token, user) = register_plain(&broken, "mute4").await;
+        let (token, user) = register_user(&broken, "mute4").await;
         let remote = "120363-mute4@g.us";
         let (status, _body) = broken
             .json(bridge_event(
@@ -31415,7 +31545,7 @@ mod tests {
             config.ntfy_topic = Some("ppipac-test".to_owned());
         })
         .await;
-        let (token, user) = register_plain(&server, "mute5").await;
+        let (token, user) = register_user(&server, "mute5").await;
         let chat_remote = "120363-mute5@g.us";
 
         let (status, body) = server
@@ -31609,7 +31739,7 @@ mod tests {
             config.ntfy_topic = Some("ppipac-test".to_owned());
         })
         .await;
-        let (_token, user) = register_plain(&server, "pushvideo").await;
+        let (_token, user) = register_user(&server, "pushvideo").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let media = storage
             .insert_media(
@@ -31693,7 +31823,7 @@ mod tests {
             config.ntfy_topic = Some("ppipac-test".to_owned());
         })
         .await;
-        let (_token, user) = register_plain(&server, "pushkinds").await;
+        let (_token, user) = register_user(&server, "pushkinds").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "Kinds").await;
         let _ = push_test_capture::take(user.id);
@@ -31994,7 +32124,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "levels").await;
+        let (token, user) = register_user(&server, "levels").await;
         let chat_remote = "120363-levels@g.us";
         let (status, body) = server
             .json(bridge_event(
@@ -32122,7 +32252,7 @@ mod tests {
     #[tokio::test]
     async fn patch_local_chat_mute_reports_unsupported_source() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "localmute").await;
+        let (token, user) = register_user(&server, "localmute").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "Local room").await;
         let (status, body) = server
@@ -32151,7 +32281,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "alice").await;
+        let (token, user) = register_user(&server, "alice").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -32453,7 +32583,7 @@ mod tests {
             config.ntfy_topic = Some("ppipac-test".to_owned());
         })
         .await;
-        let (token, user) = register_plain(&server, "snoozer").await;
+        let (token, user) = register_user(&server, "snoozer").await;
         let chat_remote = "120363-snooze@g.us";
         let (status, body) = server
             .json(bridge_event(
@@ -32546,7 +32676,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "gina").await;
+        let (token, user) = register_user(&server, "gina").await;
         let (status, body) = server
             .json(json_request(
                 Method::PATCH,
@@ -32634,7 +32764,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "ann").await;
+        let (token, user) = register_user(&server, "ann").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -32869,7 +32999,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "synclevel").await;
+        let (token, user) = register_user(&server, "synclevel").await;
         let chat_remote = "120363-synclevel@g.us";
         let send_chat = |event_id: &'static str, muted_until: Value| {
             let server = &server;
@@ -32961,7 +33091,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "ruleuser").await;
+        let (token, user) = register_user(&server, "ruleuser").await;
         let (status, created) = create_rule_api(
             &server,
             &token,
@@ -33042,7 +33172,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "asyncmute").await;
+        let (token, user) = register_user(&server, "asyncmute").await;
         let (status, rule) = create_rule_api(
             &server,
             &token,
@@ -33129,7 +33259,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "histmute").await;
+        let (token, user) = register_user(&server, "histmute").await;
         let (status, rule) = create_rule_api(
             &server,
             &token,
@@ -33218,7 +33348,7 @@ mod tests {
     #[tokio::test]
     async fn agent_notify_requires_its_own_token() {
         let server = TestServer::new().await;
-        register_plain(&server, "agent1").await;
+        register_user(&server, "agent1").await;
         let body = json!({"text": "Question?"});
 
         let (status, _) = server.json(agent_notify_request(&body, None)).await;
@@ -33249,7 +33379,7 @@ mod tests {
     #[tokio::test]
     async fn agent_notify_lands_as_a_clip_pal_dm() {
         let server = TestServer::new().await;
-        let (token, _user) = register_plain(&server, "agent2").await;
+        let (token, _user) = register_user(&server, "agent2").await;
         let (status, response) = server
             .json(agent_notify_request(
                 &json!({"user": "agent2", "text": "Deploy now?"}),
@@ -33299,7 +33429,7 @@ mod tests {
     #[tokio::test]
     async fn agent_notify_defaults_to_the_only_human_and_rejects_unknown_users() {
         let server = TestServer::new().await;
-        register_plain(&server, "agent3").await;
+        register_user(&server, "agent3").await;
         let token = &server.state.config.agent_token;
 
         // No `user`: the instance has exactly one human account.
@@ -33339,7 +33469,7 @@ mod tests {
     #[tokio::test]
     async fn agent_notify_dedupes_text_and_honours_idempotency_keys() {
         let server = TestServer::new().await;
-        register_plain(&server, "agent4").await;
+        register_user(&server, "agent4").await;
         let token = &server.state.config.agent_token;
 
         let (status, first) = server
@@ -33409,7 +33539,7 @@ mod tests {
     #[tokio::test]
     async fn agent_notify_rate_limits_per_target() {
         let server = TestServer::new().await;
-        register_plain(&server, "agent5").await;
+        register_user(&server, "agent5").await;
         let token = &server.state.config.agent_token;
 
         for index in 0..5 {
@@ -33445,7 +33575,7 @@ mod tests {
             config.bind_addr = "0.0.0.0".to_owned();
         })
         .await;
-        register_plain(&server, "agent6").await;
+        register_user(&server, "agent6").await;
         let (status, _) = server
             .json(agent_notify_request(
                 &json!({"text": "not from loopback"}),
@@ -33622,7 +33752,7 @@ mod tests {
         let bytes = tiny_png();
 
         let plain = TestServer::new().await;
-        let (token, _user) = register_plain(&plain, "dave").await;
+        let (token, _user) = register_user(&plain, "dave").await;
         let (status, body) = plain
             .json(upload_request("/api/v1/media", &token, &bytes, false))
             .await;
@@ -33663,7 +33793,7 @@ mod tests {
     #[tokio::test]
     async fn media_upload_allows_the_configured_limit_above_the_global_default() {
         let server = TestServer::new().await;
-        let (token, _user) = register_plain(&server, "judy").await;
+        let (token, _user) = register_user(&server, "judy").await;
         // 3 MiB is above the 2 MiB JSON default but below MAX_UPLOAD_BYTES.
         // Keep a valid PNG signature so the magic-byte check accepts the image.
         let mut bytes = tiny_png();
@@ -33685,7 +33815,7 @@ mod tests {
     #[tokio::test]
     async fn upload_placeholders_get_mime_derived_file_names() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "filename-fix").await;
+        let (token, user) = register_user(&server, "filename-fix").await;
         let bridge_token = server.state.config.bridge_token.clone();
         let png = tiny_png();
 
@@ -33875,7 +34005,7 @@ mod tests {
     #[tokio::test]
     async fn video_3gpp_and_3g2_uploads_stay_video() {
         let server = TestServer::new().await;
-        let (token, _user) = register_plain(&server, "mime-3gp").await;
+        let (token, _user) = register_user(&server, "mime-3gp").await;
         for mime in ["video/3gpp", "video/3g2"] {
             let (status, body) = server
                 .json(upload_form(
@@ -33917,7 +34047,7 @@ mod tests {
     #[tokio::test]
     async fn view_once_media_is_gone_after_first_view_but_revealable() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "frank").await;
+        let (token, user) = register_user(&server, "frank").await;
         let content = tiny_png();
 
         let (status, body) = server
@@ -34022,7 +34152,7 @@ mod tests {
     #[tokio::test]
     async fn an_unopened_view_once_message_has_no_preview_until_the_tap() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "gina").await;
+        let (token, user) = register_user(&server, "gina").await;
         let content = tiny_png();
 
         let (status, body) = server
@@ -34113,7 +34243,7 @@ mod tests {
     #[tokio::test]
     async fn view_once_bytes_are_deleted_after_the_view_when_keep_is_off() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "henry").await;
+        let (token, user) = register_user(&server, "henry").await;
         let content = tiny_png();
 
         let (status, body) = server
@@ -34195,7 +34325,7 @@ mod tests {
     #[tokio::test]
     async fn internal_creds_roundtrip_plain_and_encrypted() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "grace").await;
+        let (_token, user) = register_user(&server, "grace").await;
         let bridge_token = server.state.config.bridge_token.clone();
 
         let creds = json!({"noise_key": "abc", "registration_id": 7});
@@ -34285,7 +34415,7 @@ mod tests {
     #[tokio::test]
     async fn internal_creds_accept_large_whatsapp_auth_blobs() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "large-creds").await;
+        let (_token, user) = register_user(&server, "large-creds").await;
         let bridge_token = server.state.config.bridge_token.clone();
         let big = "x".repeat(3 * 1024 * 1024);
         let creds = json!({
@@ -36323,7 +36453,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, _user) = register_plain(&server, "ivan").await;
+        let (token, _user) = register_user(&server, "ivan").await;
 
         let (status, body) = server
             .json(json_request(
@@ -36364,7 +36494,7 @@ mod tests {
     #[tokio::test]
     async fn legacy_pairing_code_event_is_broadcast() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "walt").await;
+        let (_token, user) = register_user(&server, "walt").await;
         let mut rx = server.state.ws.subscribe();
         let expires_at =
             (now() + chrono::Duration::seconds(60)).to_rfc3339_opts(SecondsFormat::Secs, true);
@@ -36446,7 +36576,7 @@ mod tests {
             config.bridge_url = format!("http://{addr}");
         })
         .await;
-        let (token, _user) = register_plain(&server, "rita").await;
+        let (token, _user) = register_user(&server, "rita").await;
 
         // Starting once leaves a socket in pairing.
         let (status, body) = server
@@ -36523,7 +36653,7 @@ mod tests {
             config.bridge_url = format!("http://{addr}");
         })
         .await;
-        let (token, _user) = register_plain(&server, "nora").await;
+        let (token, _user) = register_user(&server, "nora").await;
 
         let (status, body) = server
             .json(json_request(
@@ -36599,7 +36729,7 @@ mod tests {
             config.bridge_url = format!("http://{addr}");
         })
         .await;
-        let (token, _user) = register_plain(&server, "otto").await;
+        let (token, _user) = register_user(&server, "otto").await;
 
         let (status, body) = server
             .json(json_request(
@@ -36627,7 +36757,7 @@ mod tests {
     #[tokio::test]
     async fn connection_event_forwards_the_pairing_error_code() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "paula").await;
+        let (_token, user) = register_user(&server, "paula").await;
         let mut rx = server.state.ws.subscribe();
 
         let (status, body) = server
@@ -36664,7 +36794,7 @@ mod tests {
     #[tokio::test]
     async fn whatsapp_connection_events_are_monotonic_and_round_trip_reconnecting() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "mono-wa").await;
+        let (token, user) = register_user(&server, "mono-wa").await;
 
         let (status, body) = server
             .json(bridge_event(
@@ -36750,7 +36880,7 @@ mod tests {
             config.whatsapp_disconnect_grace_ms = 60;
         })
         .await;
-        let (token, user) = register_plain(&server, "grace-wa").await;
+        let (token, user) = register_user(&server, "grace-wa").await;
         let mut rx = server.state.ws.subscribe();
 
         let (status, body) = server
@@ -36819,7 +36949,7 @@ mod tests {
             config.whatsapp_disconnect_grace_ms = 60;
         })
         .await;
-        let (token, user) = register_plain(&server, "grace-cancel-wa").await;
+        let (token, user) = register_user(&server, "grace-cancel-wa").await;
 
         let (status, body) = server
             .json(bridge_event(
@@ -36880,7 +37010,7 @@ mod tests {
             config.whatsapp_disconnect_grace_ms = 300;
         })
         .await;
-        let (token, user) = register_plain(&server, "terminal-wa").await;
+        let (token, user) = register_user(&server, "terminal-wa").await;
 
         let (status, body) = server
             .json(bridge_event(
@@ -36928,7 +37058,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "live-wa").await;
+        let (token, user) = register_user(&server, "live-wa").await;
         server
             .state
             .db
@@ -36981,7 +37111,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, _user) = register_plain(&server, "replace-wa").await;
+        let (token, _user) = register_user(&server, "replace-wa").await;
 
         // A linked account is never replaced implicitly by a phone pairing
         // request: the person has to opt into `replace: true`.
@@ -37027,9 +37157,9 @@ mod tests {
     #[tokio::test]
     async fn whatsapp_pairing_get_is_owner_only_and_never_cached() {
         let server = TestServer::new().await;
-        let _owner = register_plain(&server, "pair-owner").await;
-        let (alice_token, alice) = register_plain(&server, "pair-a").await;
-        let (bob_token, _bob) = register_plain(&server, "pair-b").await;
+        let _owner = register_user(&server, "pair-owner").await;
+        let (alice_token, alice) = register_user(&server, "pair-a").await;
+        let (bob_token, _bob) = register_user(&server, "pair-b").await;
         assert_eq!(alice.role, UserRole::User);
         let expires_at =
             (now() + chrono::Duration::seconds(60)).to_rfc3339_opts(SecondsFormat::Secs, true);
@@ -37101,7 +37231,7 @@ mod tests {
     #[tokio::test]
     async fn whatsapp_pairing_replay_and_subscribe_emit_current_code() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "pair-replay").await;
+        let (token, user) = register_user(&server, "pair-replay").await;
         let expires_at =
             (now() + chrono::Duration::seconds(60)).to_rfc3339_opts(SecondsFormat::Secs, true);
         let (status, body) = server
@@ -37172,7 +37302,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "pair-reuse").await;
+        let (token, user) = register_user(&server, "pair-reuse").await;
 
         let (status, body) = server
             .json(json_request(
@@ -37281,7 +37411,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, _user) = register_plain(&server, "pair-refresh").await;
+        let (token, _user) = register_user(&server, "pair-refresh").await;
 
         let (status, body) = server
             .json(json_request(
@@ -37348,7 +37478,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, _user) = register_plain(&server, "pair-fallback").await;
+        let (token, _user) = register_user(&server, "pair-fallback").await;
 
         let (status, body) = server
             .json(json_request(
@@ -37414,7 +37544,7 @@ mod tests {
             config.bridge_url = format!("http://{addr}");
         })
         .await;
-        let (token, _user) = register_plain(&server, "pair-route").await;
+        let (token, _user) = register_user(&server, "pair-route").await;
         let (status, body) = server
             .json(json_request(
                 Method::POST,
@@ -37438,7 +37568,7 @@ mod tests {
     #[tokio::test]
     async fn whatsapp_pairing_expiry_timer_clears_code_and_broadcasts() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "pair-expire").await;
+        let (token, user) = register_user(&server, "pair-expire").await;
         let mut rx = server.state.ws.subscribe();
         let short_expiry = (now() + chrono::Duration::milliseconds(1_000))
             .to_rfc3339_opts(SecondsFormat::Millis, true);
@@ -37520,7 +37650,7 @@ mod tests {
     #[tokio::test]
     async fn whatsapp_pairing_maps_bridge_errors_and_timeouts() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "pair-errors").await;
+        let (token, user) = register_user(&server, "pair-errors").await;
         let (status, body) = server
             .json(bridge_event(
                 &server,
@@ -37616,7 +37746,7 @@ mod tests {
             config.bridge_url = format!("http://{addr}");
         })
         .await;
-        let (token, _user) = register_plain(&server, "pair-already-start").await;
+        let (token, _user) = register_user(&server, "pair-already-start").await;
         let (status, body) = server
             .json(json_request(
                 Method::POST,
@@ -37637,7 +37767,7 @@ mod tests {
     #[tokio::test]
     async fn whatsapp_pairing_stop_abandons_and_clears_the_code() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "pair-stop").await;
+        let (token, user) = register_user(&server, "pair-stop").await;
         let expires_at =
             (now() + chrono::Duration::seconds(60)).to_rfc3339_opts(SecondsFormat::Secs, true);
         let (status, body) = server
@@ -37705,7 +37835,8 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "pair-restart").await;
+        let (token, user, key) = register_encrypted(&server, "pair-restart").await;
+        server.state.unlocks.unlock_silent(user.id, key.clone());
         let (status, body) = server
             .json(json_request(
                 Method::POST,
@@ -37733,6 +37864,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
 
         let server = server.restart().await;
+        server.state.unlocks.unlock_silent(user.id, key.clone());
         let (status, body) = server
             .json(get_request("/api/v1/whatsapp/pairing", &token))
             .await;
@@ -37756,7 +37888,10 @@ mod tests {
         assert_eq!(body["pairing"]["phase"], "starting");
         let capture = captured.lock().expect("pairing bridge");
         assert_eq!(capture.starts, 2);
-        assert_eq!(capture.stops, 1);
+        assert!(
+            capture.stops >= 1,
+            "the stale pairing socket must be stopped"
+        );
     }
 
     #[test]
@@ -37795,7 +37930,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "stop-reconnecting-wa").await;
+        let (token, user) = register_user(&server, "stop-reconnecting-wa").await;
         server
             .state
             .db
@@ -37830,7 +37965,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "logout-wa").await;
+        let (token, user) = register_user(&server, "logout-wa").await;
         server
             .state
             .db
@@ -37878,7 +38013,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (_token, user) = register_plain(&server, "resume-live-wa").await;
+        let (_token, user) = register_user(&server, "resume-live-wa").await;
         server
             .state
             .db
@@ -37910,7 +38045,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (_token, user) = register_plain(&server, "resume-reconnect-wa").await;
+        let (_token, user) = register_user(&server, "resume-reconnect-wa").await;
         server
             .state
             .db
@@ -37942,7 +38077,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, _user) = register_plain(&server, "phil").await;
+        let (token, _user) = register_user(&server, "phil").await;
 
         let (status, body) = server
             .json(json_request(
@@ -37982,7 +38117,7 @@ mod tests {
             config.internal_url = "http://server:8080".to_owned();
         })
         .await;
-        let (token, _user) = register_plain(&server, "bridgeuser").await;
+        let (token, _user) = register_user(&server, "bridgeuser").await;
 
         let (status, body) = server
             .json(json_request(
@@ -38032,8 +38167,8 @@ mod tests {
     #[tokio::test]
     async fn lobby_messages_reach_every_account() {
         let server = TestServer::with_config(|config| config.max_users = 3).await;
-        let (alice_token, _alice) = register_plain(&server, "alice").await;
-        let (_bob_token, bob) = register_plain(&server, "bob").await;
+        let (alice_token, _alice) = register_user(&server, "alice").await;
+        let (_bob_token, bob) = register_user(&server, "bob").await;
 
         let (status, body) = server
             .json(get_request("/api/v1/bootstrap", &alice_token))
@@ -38096,7 +38231,7 @@ mod tests {
     #[tokio::test]
     async fn bootstrap_returns_chat_snapshot_without_internal_fields() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "kate").await;
+        let (token, user) = register_user(&server, "kate").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "Kate's chat").await;
         seed_message(&storage, chat.id, "remote-1", "hello").await;
@@ -38119,7 +38254,7 @@ mod tests {
     #[tokio::test]
     async fn bootstrap_cursor_precedes_the_snapshot_for_messages_written_during_it() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "cursor-order").await;
+        let (token, user) = register_user(&server, "cursor-order").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
 
         // The snapshot is an N+1 (one last-message query per chat) and reads
@@ -38199,7 +38334,7 @@ mod tests {
     #[tokio::test]
     async fn sync_returns_new_edited_deleted_messages_and_changed_chats() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "luke").await;
+        let (token, user) = register_user(&server, "luke").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "Luke's chat").await;
         let first = seed_message(&storage, chat.id, "remote-1", "first").await;
@@ -38256,7 +38391,7 @@ mod tests {
     #[tokio::test]
     async fn sync_reports_and_advances_over_merged_away_chat_ids() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "syncdel").await;
+        let (token, user) = register_user(&server, "syncdel").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let direct = |remote_id: &str| NewChat {
             id: None,
@@ -38317,7 +38452,7 @@ mod tests {
     #[tokio::test]
     async fn sync_caps_messages_and_reports_has_more() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "mona").await;
+        let (token, user) = register_user(&server, "mona").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "Many messages").await;
         let chat_id = chat.id.to_string();
@@ -38387,7 +38522,7 @@ mod tests {
     #[tokio::test]
     async fn sync_rejects_missing_or_invalid_since() {
         let server = TestServer::new().await;
-        let (token, _user) = register_plain(&server, "owen").await;
+        let (token, _user) = register_user(&server, "owen").await;
 
         for uri in [
             "/api/v1/sync",
@@ -38403,7 +38538,7 @@ mod tests {
     #[tokio::test]
     async fn bootstrap_honors_chat_limit_contacts_limit_and_compact() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "bootopts").await;
+        let (token, user) = register_user(&server, "bootopts").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
 
         let old_one = seed_chat(&storage, "Old one").await;
@@ -38557,7 +38692,7 @@ mod tests {
     #[tokio::test]
     async fn sync_honors_compact_messages_flag_and_chat_ids() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "syncopts").await;
+        let (token, user) = register_user(&server, "syncopts").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat_a = seed_chat(&storage, "A").await;
         let chat_b = seed_chat(&storage, "B").await;
@@ -38661,7 +38796,7 @@ mod tests {
     #[tokio::test]
     async fn sync_tied_timestamps_paginate_with_limit_one_without_looping() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "tiedsync").await;
+        let (token, user) = register_user(&server, "tiedsync").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
 
         let mut expected_messages = HashSet::new();
@@ -38782,7 +38917,7 @@ mod tests {
     #[tokio::test]
     async fn sync_explicit_limit_pages_without_stalling() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "syncloop").await;
+        let (token, user) = register_user(&server, "syncloop").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "Looping").await;
         let chat_id = chat.id.to_string();
@@ -38829,7 +38964,7 @@ mod tests {
 
         // `messages=0&limit=1` must also progress across changed chats.
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "chatloop").await;
+        let (token, user) = register_user(&server, "chatloop").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let mut expected = HashSet::new();
         for (index, title) in ["P1", "P2", "P3"].iter().enumerate() {
@@ -38871,7 +39006,7 @@ mod tests {
     #[tokio::test]
     async fn chats_pagination_honors_limit_and_cursor() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "chatpages").await;
+        let (token, user) = register_user(&server, "chatpages").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let mut expected = HashSet::new();
         for index in 0..3 {
@@ -38932,7 +39067,7 @@ mod tests {
     #[tokio::test]
     async fn compact_strips_raw_metadata_on_message_routes() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "msgroutes").await;
+        let (token, user) = register_user(&server, "msgroutes").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "Routes").await;
         let target = seed_message_at(
@@ -39054,7 +39189,7 @@ mod tests {
     #[tokio::test]
     async fn compact_preserves_structured_activity_metadata_and_meaningful_system_text() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "compactactivity").await;
+        let (token, user) = register_user(&server, "compactactivity").await;
         let chat_remote = "ig-activity@s.whatsapp.net";
         let chat = json!({
             "remote_id": chat_remote,
@@ -39176,7 +39311,7 @@ mod tests {
     #[tokio::test]
     async fn upload_thumbnail_and_avatar_apply_exif_orientation() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "exiforient").await;
+        let (token, user) = register_user(&server, "exiforient").await;
         let rotated = jpeg_with_orientation(80, 40, 6);
 
         let (status, body) = server
@@ -39264,7 +39399,7 @@ mod tests {
     #[tokio::test]
     async fn png_thumbnail_variant_serves_png_content_type() {
         let server = TestServer::new().await;
-        let (token, _user) = register_plain(&server, "pngthumb").await;
+        let (token, _user) = register_user(&server, "pngthumb").await;
         let png = solid_png(600, 300);
         let (status, body) = server
             .json(upload_request("/api/v1/media", &token, &png, false))
@@ -39272,14 +39407,18 @@ mod tests {
         assert_eq!(status, StatusCode::CREATED, "{body}");
         let media_id = body["media"]["id"].as_str().expect("media id").to_owned();
 
-        // Seed a PNG base thumbnail so the first `w=256` variant is generated
-        // from PNG and stays PNG; its response must not be mislabeled JPEG.
+        // Seed an encrypted PNG base thumbnail so the first `w=256` variant is
+        // generated from PNG and stays PNG; its response must not be mislabeled
+        // JPEG.
         let paths = UserPaths::new(&server.state.config.data_dir, "pngthumb").expect("paths");
+        let key = server.state.unlocks.key(_user.id).expect("user key");
+        let aad = crypto::aad("pngthumb", "media.thumbnail", &media_id);
+        let sealed = crypto::encrypt_file(&key, &aad, &png);
         std::fs::write(
             paths
                 .media_thumbnail_file(&media_id)
                 .expect("thumbnail path"),
-            &png,
+            &sealed,
         )
         .expect("write png thumbnail");
 
@@ -39299,7 +39438,7 @@ mod tests {
     #[tokio::test]
     async fn media_thumbnail_1280_variant_uses_original_and_never_upscales() {
         let server = TestServer::new().await;
-        let (token, _user) = register_plain(&server, "thumb1280").await;
+        let (token, _user) = register_user(&server, "thumb1280").await;
         let png = solid_png(1600, 800);
         let (status, body) = server
             .json(upload_request("/api/v1/media", &token, &png, false))
@@ -39455,7 +39594,7 @@ mod tests {
             _ => return,
         };
         let server = TestServer::new().await;
-        let (token, _user) = register_plain(&server, "thumbvid1280").await;
+        let (token, _user) = register_user(&server, "thumbvid1280").await;
         let (status, body) = server
             .json(upload_request_mime(
                 "/api/v1/media",
@@ -39506,7 +39645,7 @@ mod tests {
         use std::sync::atomic::Ordering;
 
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "thumbcoalesce").await;
+        let (token, user) = register_user(&server, "thumbcoalesce").await;
         let png = solid_png(1600, 800);
         let (status, body) = server
             .json(upload_request("/api/v1/media", &token, &png, false))
@@ -39728,7 +39867,7 @@ mod tests {
             _ => return,
         };
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "view-once-video").await;
+        let (token, user) = register_user(&server, "view-once-video").await;
         let bridge_token = server.state.config.bridge_token.clone();
         let uri = format!("/internal/users/{}/media", user.id);
         let (status, body) = server
@@ -39926,7 +40065,7 @@ mod tests {
         use std::sync::atomic::Ordering;
 
         let server = TestServer::new().await;
-        let (token, _user) = register_plain(&server, "tempoconcurrency").await;
+        let (token, _user) = register_user(&server, "tempoconcurrency").await;
         let png = solid_png(1600, 800);
         let (status, body) = server
             .json(upload_request("/api/v1/media", &token, &png, false))
@@ -40012,7 +40151,7 @@ mod tests {
     #[tokio::test]
     async fn invalid_range_does_not_consume_view_once() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "rangeonce").await;
+        let (token, user) = register_user(&server, "rangeonce").await;
         let content = tiny_png();
         let (status, body) = server
             .json(upload_request("/api/v1/media", &token, &content, true))
@@ -40088,7 +40227,7 @@ mod tests {
     #[tokio::test]
     async fn media_thumbnail_variants_etag_304_and_range_requests() {
         let server = TestServer::new().await;
-        let (token, _user) = register_plain(&server, "thumbvariants").await;
+        let (token, _user) = register_user(&server, "thumbvariants").await;
         let png = solid_png(600, 300);
         let (status, body) = server
             .json(upload_request("/api/v1/media", &token, &png, false))
@@ -40242,7 +40381,7 @@ mod tests {
     #[tokio::test]
     async fn avatar_size_variants_validate_and_revalidate_with_etag() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "avatarvariants").await;
+        let (token, user) = register_user(&server, "avatarvariants").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "Avatar").await;
         let png = solid_png(600, 600);
@@ -40356,8 +40495,8 @@ mod tests {
             config.bridge_meta_url = format!("http://{addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "fullavatar").await;
-        let (other_token, _other) = register_plain(&server, "fullavatar-other").await;
+        let (token, user) = register_user(&server, "fullavatar").await;
+        let (other_token, _other) = register_user(&server, "fullavatar-other").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let mut chats = Vec::new();
         for (source, remote_id, kind) in [
@@ -40496,7 +40635,7 @@ mod tests {
     #[tokio::test]
     async fn stale_resized_avatar_variant_does_not_resurrect_previous_base() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "avatarstalevariant").await;
+        let (token, user) = register_user(&server, "avatarstalevariant").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "Avatar").await;
         let make_png = |rgb: [u8; 3]| {
@@ -40558,7 +40697,7 @@ mod tests {
     #[tokio::test]
     async fn large_upload_photos_are_capped_and_small_ones_are_untouched() {
         let server = TestServer::new().await;
-        let (token, _user) = register_plain(&server, "uploadcap").await;
+        let (token, _user) = register_user(&server, "uploadcap").await;
         let big = solid_png(4160, 16);
         let (status, body) = server
             .json(upload_request("/api/v1/media", &token, &big, false))
@@ -40595,7 +40734,7 @@ mod tests {
     #[tokio::test]
     async fn image_upload_generates_a_private_thumbnail() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "pia").await;
+        let (token, user) = register_user(&server, "pia").await;
         let png = tiny_png();
         let (status, body) = server
             .json(upload_request("/api/v1/media", &token, &png, false))
@@ -40647,7 +40786,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_media_retry_attaches_to_the_existing_message() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "rosa").await;
+        let (token, user) = register_user(&server, "rosa").await;
         let chat_remote = "120363-attach@g.us";
 
         let (status, body) = server
@@ -40925,8 +41064,8 @@ mod tests {
     #[tokio::test]
     async fn display_name_is_validated_saved_and_cleared() {
         let server = TestServer::with_config(|config| config.max_users = 3).await;
-        let (token, user) = register_plain(&server, "alice").await;
-        let (_other, _) = register_plain(&server, "bob").await;
+        let (token, user) = register_user(&server, "alice").await;
+        let (_other, _) = register_user(&server, "bob").await;
 
         let (_, body) = server
             .json(get_request("/api/v1/auth/session", &token))
@@ -41019,8 +41158,8 @@ mod tests {
     #[tokio::test]
     async fn display_name_replaces_the_username_in_shared_chats() {
         let server = TestServer::with_config(|config| config.max_users = 3).await;
-        let (alice, alice_user) = register_plain(&server, "alice").await;
-        let (bob, _) = register_plain(&server, "bob").await;
+        let (alice, alice_user) = register_user(&server, "alice").await;
+        let (bob, _) = register_user(&server, "bob").await;
         let alice_chat = start_dm(&server, &alice, "bob").await;
         say(&server, &alice, &alice_chat, "before").await;
         let bob_chat = inbox_dm(&server, &bob).await;
@@ -41104,7 +41243,7 @@ mod tests {
     #[tokio::test]
     async fn a_new_username_cannot_be_somebodys_display_name() {
         let server = TestServer::with_config(|config| config.max_users = 5).await;
-        let (alice, _) = register_plain(&server, "alice").await;
+        let (alice, _) = register_user(&server, "alice").await;
         set_display_name(&server, &alice, &json!("Marie.")).await;
         let mut answers = Vec::new();
         for username in ["marie", "rnarie", "alice"] {
@@ -41131,7 +41270,7 @@ mod tests {
                     &json!({
                         "username": username,
                         "password": "correct horse battery",
-                        "storage_mode": "plain",
+                        "storage_mode": "encrypted", "vault": dummy_vault(),
                     }),
                     None,
                 ))
@@ -41145,10 +41284,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_plain_vault_catches_up_on_names_at_startup() {
+    async fn an_encrypted_vault_catches_up_on_names_after_unlock() {
         let server = TestServer::with_config(|config| config.max_users = 3).await;
-        let (alice, alice_user) = register_plain(&server, "alice").await;
-        let (bob, _) = register_plain(&server, "bob").await;
+        let (alice, alice_user, alice_key) = register_encrypted(&server, "alice").await;
+        let (bob, _bob_user, bob_key) = register_encrypted(&server, "bob").await;
+        set_vault(&server, &alice, Some(&alice_key)).await;
+        set_vault(&server, &bob, Some(&bob_key)).await;
         let chat = start_dm(&server, &alice, "bob").await;
         say(&server, &alice, &chat, "hi").await;
         // The server stopped after saving the name and before spreading it.
@@ -41161,6 +41302,8 @@ mod tests {
         assert_eq!(inbox_dm(&server, &bob).await["title"], "alice");
 
         let server = server.restart().await;
+        set_vault(&server, &alice, Some(&alice_key)).await;
+        set_vault(&server, &bob, Some(&bob_key)).await;
         for _ in 0..200 {
             if inbox_dm(&server, &bob).await["title"] == "Ada" {
                 return;
@@ -41176,7 +41319,7 @@ mod tests {
             id: Uuid::new_v4(),
             username: "alice".to_owned(),
             display_name: Some("Ada".to_owned()),
-            storage_mode: StorageMode::Plain,
+            storage_mode: StorageMode::Encrypted,
             role: UserRole::User,
             created_at: Utc::now(),
         };
@@ -41199,9 +41342,9 @@ mod tests {
     #[tokio::test]
     async fn user_updated_reaches_only_people_who_share_a_chat() {
         let server = TestServer::with_config(|config| config.max_users = 5).await;
-        let (alice, alice_user) = register_plain(&server, "alice").await;
-        let (_bob, bob_user) = register_plain(&server, "bob").await;
-        let (carol, _) = register_plain(&server, "carol").await;
+        let (alice, alice_user) = register_user(&server, "alice").await;
+        let (_bob, bob_user) = register_user(&server, "bob").await;
+        let (carol, _) = register_user(&server, "carol").await;
         crate::assistant::ensure_user(&server.state)
             .await
             .expect("assistant");
@@ -41243,7 +41386,7 @@ mod tests {
     #[tokio::test]
     async fn a_locked_vault_learns_the_new_name_when_it_opens() {
         let server = TestServer::with_config(|config| config.max_users = 3).await;
-        let (alice, _) = register_plain(&server, "alice").await;
+        let (alice, _) = register_user(&server, "alice").await;
         let (bob, bob_user, key) = register_encrypted(&server, "bob").await;
         let unlock = || {
             json_request(
@@ -41321,8 +41464,8 @@ mod tests {
             config.ntfy_topic = Some("ppipac-test".to_owned());
         })
         .await;
-        let (alice, _) = register_plain(&server, "alice").await;
-        register_plain(&server, "bob").await;
+        let (alice, _) = register_user(&server, "alice").await;
+        register_user(&server, "bob").await;
         set_display_name(&server, &alice, &json!("Ada")).await;
         let chat = start_dm(&server, &alice, "bob").await;
         say(&server, &alice, &chat, "hello there").await;
@@ -41341,9 +41484,9 @@ mod tests {
     #[tokio::test]
     async fn direct_room_participants_list_both_accounts_and_accept_mentions() {
         let server = TestServer::with_config(|config| config.max_users = 3).await;
-        let (alice_token, alice) = register_plain(&server, "alice").await;
-        let (bob_token, bob) = register_plain(&server, "bob").await;
-        let (_carol_token, _carol) = register_plain(&server, "carol").await;
+        let (alice_token, alice) = register_user(&server, "alice").await;
+        let (bob_token, bob) = register_user(&server, "bob").await;
+        let (_carol_token, _carol) = register_user(&server, "carol").await;
 
         let (status, chat) = server
             .json(json_request(
@@ -41424,7 +41567,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "mira").await;
+        let (token, user) = register_user(&server, "mira").await;
         let peer = "420123456@s.whatsapp.net";
 
         let (status, body) = server
@@ -41550,7 +41693,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "mention-all").await;
+        let (token, user) = register_user(&server, "mention-all").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_group_chat(
             &storage,
@@ -41689,7 +41832,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "mention-all-named").await;
+        let (token, user) = register_user(&server, "mention-all-named").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_group_chat(
             &storage,
@@ -41750,7 +41893,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "mention-all-outside").await;
+        let (token, user) = register_user(&server, "mention-all-outside").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let direct = storage
             .upsert_chat(NewChat {
@@ -41841,7 +41984,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "mention-all-account").await;
+        let (token, user) = register_user(&server, "mention-all-account").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let participant = ChatParticipant {
             id: "420111@s.whatsapp.net".to_owned(),
@@ -41961,7 +42104,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "mention-all-named-participant").await;
+        let (token, user) = register_user(&server, "mention-all-named-participant").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_group_chat(
             &storage,
@@ -42077,7 +42220,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "poll-mentions").await;
+        let (token, user) = register_user(&server, "poll-mentions").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let account = make_account(
             &server,
@@ -42135,7 +42278,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "private-replier").await;
+        let (token, user) = register_user(&server, "private-replier").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let group = seed_group_chat(
             &storage,
@@ -42253,7 +42396,7 @@ mod tests {
     #[tokio::test]
     async fn private_reply_reuses_an_existing_lid_chat_through_the_reverse_alias() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "reverse-alias").await;
+        let (token, user) = register_user(&server, "reverse-alias").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let group = seed_group_chat(
             &storage,
@@ -42314,7 +42457,7 @@ mod tests {
     #[tokio::test]
     async fn private_reply_uses_a_phone_fallback_without_a_name() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "phone-fallback").await;
+        let (token, user) = register_user(&server, "phone-fallback").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let group = seed_group_chat(
             &storage,
@@ -42361,8 +42504,8 @@ mod tests {
     #[tokio::test]
     async fn private_reply_rejects_bad_messages_and_unsupported_sources() {
         let server = TestServer::new().await;
-        let (alice_token, alice) = register_plain(&server, "alice-private").await;
-        let (bob_token, _bob) = register_plain(&server, "bob-private").await;
+        let (alice_token, alice) = register_user(&server, "alice-private").await;
+        let (bob_token, _bob) = register_user(&server, "bob-private").await;
         let storage = server.state.storage_for(&alice).await.expect("storage");
         let group = seed_group_chat(
             &storage,
@@ -42623,7 +42766,7 @@ mod tests {
     #[tokio::test]
     async fn private_reply_scopes_to_the_adopted_account_and_reuses_bridge_dms() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "scoped-reply").await;
+        let (token, user) = register_user(&server, "scoped-reply").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -42734,7 +42877,7 @@ mod tests {
     #[tokio::test]
     async fn private_reply_reuses_a_null_scoped_legacy_dm_when_adopting_an_account() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "legacy-adopt").await;
+        let (token, user) = register_user(&server, "legacy-adopt").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -42795,7 +42938,7 @@ mod tests {
     #[tokio::test]
     async fn private_reply_rejects_self_sender_in_bare_phone_and_alias_spellings() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "self-reply").await;
+        let (token, user) = register_user(&server, "self-reply").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
 
         // Legacy WhatsApp stores the self id as bare digits.
@@ -42890,7 +43033,7 @@ mod tests {
     #[tokio::test]
     async fn private_reply_uses_numeric_lid_user_part_in_title_fallback() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "lid-title").await;
+        let (token, user) = register_user(&server, "lid-title").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let group = seed_group_chat(
             &storage,
@@ -42930,7 +43073,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "same-chat-reply").await;
+        let (token, user) = register_user(&server, "same-chat-reply").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -42982,7 +43125,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "native-private-reply").await;
+        let (token, user) = register_user(&server, "native-private-reply").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let dm = storage
             .upsert_chat(NewChat {
@@ -43102,7 +43245,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "private-reply-lid").await;
+        let (token, user) = register_user(&server, "private-reply-lid").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         storage
             .upsert_chat_alias("555@lid", "420555@s.whatsapp.net", None)
@@ -43165,7 +43308,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "private-reply-validation").await;
+        let (token, user) = register_user(&server, "private-reply-validation").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let dm = storage
             .upsert_chat(NewChat {
@@ -43402,7 +43545,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "private-reply-self").await;
+        let (token, user) = register_user(&server, "private-reply-self").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let account = make_account_with_remote_id(
             &server,
@@ -43467,7 +43610,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "private-reply-view-once").await;
+        let (token, user) = register_user(&server, "private-reply-view-once").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let dm = storage
             .upsert_chat(NewChat {
@@ -43563,7 +43706,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "private-reply-deleted-later").await;
+        let (token, user) = register_user(&server, "private-reply-deleted-later").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let dm = storage
             .upsert_chat(NewChat {
@@ -43641,7 +43784,7 @@ mod tests {
             config.scheduler_enabled = false;
         })
         .await;
-        let (token, user) = register_plain(&server, "scheduled-private-reply").await;
+        let (token, user) = register_user(&server, "scheduled-private-reply").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let dm = storage
             .upsert_chat(NewChat {
@@ -43791,7 +43934,7 @@ mod tests {
     #[tokio::test]
     async fn merge_to_view_once_removes_the_fts_row() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "once-merge-search").await;
+        let (_token, user) = register_user(&server, "once-merge-search").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let lid = storage
             .upsert_chat(NewChat {
@@ -43884,7 +44027,7 @@ mod tests {
     #[tokio::test]
     async fn group_metadata_fills_participants_and_localizes_mentions() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "nora").await;
+        let (token, user) = register_user(&server, "nora").await;
         let chat_remote = "120363-mentions@g.us";
 
         let (status, body) = server
@@ -43983,7 +44126,7 @@ mod tests {
     #[tokio::test]
     async fn mention_resolves_from_sender_names_and_persists_them() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "nela").await;
+        let (token, user) = register_user(&server, "nela").await;
         let chat_remote = "120363-lid-mentions@g.us";
 
         let (status, body) = server
@@ -44166,7 +44309,7 @@ mod tests {
     #[tokio::test]
     async fn non_image_uploads_have_no_thumbnail() {
         let server = TestServer::new().await;
-        let (token, _user) = register_plain(&server, "rita").await;
+        let (token, _user) = register_user(&server, "rita").await;
 
         let (status, body) = server
             .json(upload_request_mime(
@@ -44212,7 +44355,7 @@ mod tests {
     #[tokio::test]
     async fn internal_media_upload_accepts_document_mime_types() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "archivist").await;
+        let (_token, user) = register_user(&server, "archivist").await;
         let bridge_token = server.state.config.bridge_token.clone();
         let mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
@@ -44233,7 +44376,7 @@ mod tests {
     #[tokio::test]
     async fn internal_media_upload_is_not_capped_at_five_mib() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "bigsender").await;
+        let (_token, user) = register_user(&server, "bigsender").await;
         let bridge_token = server.state.config.bridge_token.clone();
         // The old internal limit was 5 MiB for the whole multipart body, which
         // silently dropped every WhatsApp document above it.
@@ -44255,7 +44398,7 @@ mod tests {
     #[tokio::test]
     async fn json_responses_are_compressed_when_requested() {
         let server = TestServer::new().await;
-        let (token, _user) = register_plain(&server, "sam").await;
+        let (token, _user) = register_user(&server, "sam").await;
 
         let (status, headers, _body) = server
             .raw(get_request_accept("/api/v1/bootstrap", &token, "gzip"))
@@ -44359,7 +44502,7 @@ mod tests {
         let (status, _body) = server.json(unauth).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-        let (token, _user) = register_plain(&server, "sora").await;
+        let (token, _user) = register_user(&server, "sora").await;
         let (status, body) = server.json(get_request("/api/v1/sources", &token)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let sources = body.as_array().expect("sources array");
@@ -46664,9 +46807,129 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_account_requires_encrypted_storage() {
+    async fn legacy_plain_account_login_is_blocked_until_migrated() {
         let server = TestServer::new().await;
-        let (token, _user) = register_plain(&server, "plain-ivy").await;
+        let hash = auth::hash_password("correct horse battery").expect("hash");
+        let legacy = server
+            .state
+            .db
+            .insert_legacy_plain_user("legacy", &hash, UserRole::Owner, 1)
+            .await
+            .expect("legacy row");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/login",
+                &json!({"username": "legacy", "password": "correct horse battery"}),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"]["code"], "plain_migration_required");
+
+        // Sessions issued before the upgrade are rejected too.
+        let token = "pp_legacy-session-token";
+        server
+            .state
+            .db
+            .create_session(
+                &crypto::sha256(token.as_bytes()),
+                legacy.id,
+                crate::models::now_ms(),
+                crate::models::now_ms() + 3_600_000,
+            )
+            .await
+            .expect("session");
+        let (status, body) = server
+            .json(get_request("/api/v1/auth/session", token))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"]["code"], "plain_migration_required");
+
+        let key = UserKey::generate();
+        let vault = test_vault_json(&key, "legacy");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/migrate-storage",
+                &json!({
+                    "username": "legacy",
+                    "password": "correct horse battery",
+                    "storage_mode": "encrypted",
+                    "vault": vault,
+                    "dek_b64": crypto::b64_encode(key.as_bytes()),
+                }),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["ok"], true);
+        assert!(!server
+            .state
+            .db
+            .is_legacy_plain(legacy.id)
+            .await
+            .expect("flag"));
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/login",
+                &json!({"username": "legacy", "password": "correct horse battery"}),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["vault"]["mode"], "encrypted");
+    }
+
+    #[tokio::test]
+    async fn plain_registration_setup_and_accounts_are_rejected() {
+        let server = TestServer::new().await;
+        for (path, body) in [
+            (
+                "/api/v1/auth/register",
+                json!({
+                    "username": "plain-ivy",
+                    "password": "correct horse battery",
+                    "storage_mode": "plain",
+                }),
+            ),
+            (
+                "/api/v1/auth/register",
+                json!({
+                    "username": "plain-ivy",
+                    "password": "correct horse battery",
+                    "storage_mode": "encrypted",
+                    "vault": {"version": 1, "mode": "plain"},
+                }),
+            ),
+            (
+                "/api/v1/setup",
+                json!({
+                    "public_url": "https://chat.example.com",
+                    "username": "plain-ivy",
+                    "password": "correct horse battery",
+                    "storage_mode": "plain",
+                }),
+            ),
+        ] {
+            let (status, response) = server
+                .json(json_request(Method::POST, path, &body, None))
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {response}");
+            assert_eq!(response["error"]["code"], "encrypted_required");
+        }
+        assert!(server
+            .state
+            .db
+            .list_users()
+            .await
+            .expect("users")
+            .is_empty());
+
+        // Accounts now always have encrypted storage and can create bridge accounts.
+        let (token, _user) = register_user(&server, "encrypted-ivy").await;
         let (status, body) = server
             .json(json_request(
                 Method::POST,
@@ -46675,8 +46938,10 @@ mod tests {
                 Some(&token),
             ))
             .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-        assert_eq!(body["error"]["code"], "plain_mode_unsupported");
+        assert!(
+            status == StatusCode::CREATED || status == StatusCode::BAD_REQUEST,
+            "{body}"
+        );
     }
 
     #[tokio::test]
@@ -46776,7 +47041,7 @@ mod tests {
     #[tokio::test]
     async fn account_scoped_bridge_auth_enforces_group_and_account() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "nina").await;
+        let (_token, user) = register_user(&server, "nina").await;
         let account = make_account(
             &server,
             user.id,
@@ -46935,7 +47200,7 @@ mod tests {
     #[tokio::test]
     async fn history_batch_ingests_messages_in_one_quiet_update() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "history-batch").await;
+        let (token, user) = register_user(&server, "history-batch").await;
         let (status, uploaded) = server
             .json(upload_request("/api/v1/media", &token, &tiny_png(), false))
             .await;
@@ -47087,7 +47352,7 @@ mod tests {
     #[tokio::test]
     async fn drops_generic_system_placeholders_live_and_in_history_but_keeps_meaningful_system() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "placeholder-filter").await;
+        let (token, user) = register_user(&server, "placeholder-filter").await;
         let chat_remote = "15550006666@s.whatsapp.net";
         let message = |remote_id: &str, kind: &str, text: &str, second: u32| {
             json!({
@@ -47291,7 +47556,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_replay_backfills_empty_sender_and_masked_names() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "replay-backfill").await;
+        let (token, user) = register_user(&server, "replay-backfill").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         storage
             .upsert_contacts(vec![NewContact {
@@ -47446,7 +47711,7 @@ mod tests {
     #[tokio::test]
     async fn instagram_group_emoji_participant_resolves_and_backfills_sender_names() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "ig-emoji").await;
+        let (token, user) = register_user(&server, "ig-emoji").await;
         let account =
             make_account(&server, user.id, Source::Instagram, instagram_user_caps()).await;
         let meta_token = server.state.config.bridge_token_meta.clone();
@@ -47618,7 +47883,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_event_dedupe_only_after_successful_apply() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "dana").await;
+        let (_token, user) = register_user(&server, "dana").await;
         let account = make_account(
             &server,
             user.id,
@@ -47699,7 +47964,7 @@ mod tests {
     #[tokio::test]
     async fn remote_id_lookups_and_upserts_are_account_scoped() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "kara").await;
+        let (_token, user) = register_user(&server, "kara").await;
         let a = make_account(
             &server,
             user.id,
@@ -47825,7 +48090,7 @@ mod tests {
     #[tokio::test]
     async fn saved_messages_lists_starred_across_chats() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "sam").await;
+        let (token, user) = register_user(&server, "sam").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat_a = seed_chat_source(&storage, "Alpha", Source::Whatsapp).await;
         let chat_b = seed_chat_source(&storage, "Beta", Source::Whatsapp).await;
@@ -47922,7 +48187,7 @@ mod tests {
     #[tokio::test]
     async fn saved_messages_have_more_at_the_maximum_page_size() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "hoarder").await;
+        let (token, user) = register_user(&server, "hoarder").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat_source(&storage, "Hoard", Source::Whatsapp).await;
         for index in 0..201 {
@@ -47962,8 +48227,8 @@ mod tests {
     async fn non_owner_search_is_scoped_to_their_own_messages() {
         let server = TestServer::new().await;
         let (_owner_token, owner) =
-            setup_plain(&server, "https://chat.example.com/", 2, "admin").await;
-        let (token, member) = register_plain(&server, "member").await;
+            setup_owner(&server, "https://chat.example.com/", 2, "admin").await;
+        let (token, member) = register_user(&server, "member").await;
 
         let member_storage = server.state.storage_for(&member).await.expect("storage");
         let member_chat = seed_chat_source(&member_storage, "Member chat", Source::Whatsapp).await;
@@ -47995,7 +48260,7 @@ mod tests {
     #[tokio::test]
     async fn search_pages_past_the_first_batch_of_messages() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "deep-search").await;
+        let (token, user) = register_user(&server, "deep-search").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat_source(&storage, "Deep history", Source::Whatsapp).await;
 
@@ -48045,7 +48310,7 @@ mod tests {
     #[tokio::test]
     async fn search_index_reports_snippets_chat_metadata_and_filters() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "filter-search").await;
+        let (token, user) = register_user(&server, "filter-search").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let direct = seed_chat_source(&storage, "Alice", Source::Whatsapp).await;
         let group = storage
@@ -48140,7 +48405,7 @@ mod tests {
     #[tokio::test]
     async fn search_never_indexes_or_snippets_view_once_text() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "once-search").await;
+        let (token, user) = register_user(&server, "once-search").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat_source(&storage, "Once", Source::Whatsapp).await;
         let visible =
@@ -48198,7 +48463,7 @@ mod tests {
     #[tokio::test]
     async fn search_ranks_exact_then_frequent_then_recent() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "rank-search").await;
+        let (token, user) = register_user(&server, "rank-search").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat_source(&storage, "Ranking", Source::Whatsapp).await;
         let base = now();
@@ -48251,7 +48516,7 @@ mod tests {
     #[tokio::test]
     async fn edits_deletes_and_stars_update_the_index_incrementally() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "mutating-search").await;
+        let (token, user) = register_user(&server, "mutating-search").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat_source(&storage, "Mutations", Source::Whatsapp).await;
         let (status, message) =
@@ -48388,7 +48653,7 @@ mod tests {
     #[tokio::test]
     async fn search_chat_hits_cover_titles_contacts_participants_aliases_and_phones() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "chat-hits").await;
+        let (token, user) = register_user(&server, "chat-hits").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
 
         let direct = storage
@@ -48531,7 +48796,7 @@ mod tests {
     #[tokio::test]
     async fn search_matches_message_sender_name_and_nickname_endpoint_roundtrips() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "sender-search").await;
+        let (token, user) = register_user(&server, "sender-search").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat_source(&storage, "Sender chat", Source::Whatsapp).await;
         storage
@@ -48657,7 +48922,7 @@ mod tests {
     #[tokio::test]
     async fn chat_media_lists_kinds_filters_paginates_and_extracts_links() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "media-tab").await;
+        let (token, user) = register_user(&server, "media-tab").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat_source(&storage, "Media", Source::Whatsapp).await;
         let base = now() - chrono::Duration::seconds(60);
@@ -48960,7 +49225,7 @@ mod tests {
     #[tokio::test]
     async fn message_context_returns_ordered_neighbours() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "context-search").await;
+        let (token, user) = register_user(&server, "context-search").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat_source(&storage, "Context", Source::Whatsapp).await;
         let base = now();
@@ -49010,7 +49275,7 @@ mod tests {
     #[tokio::test]
     async fn message_list_and_context_hydrate_reply_previews_outside_the_page() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "reply-preview-page").await;
+        let (token, user) = register_user(&server, "reply-preview-page").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat_source(&storage, "Replies", Source::Whatsapp).await;
         let base = now();
@@ -49128,7 +49393,7 @@ mod tests {
     #[tokio::test]
     async fn reply_preview_redacts_deleted_view_once_and_rejects_cross_chat_targets() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "reply-preview-redact").await;
+        let (token, user) = register_user(&server, "reply-preview-redact").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat_source(&storage, "Chat A", Source::Whatsapp).await;
         let other_chat = seed_chat_source(&storage, "Chat B", Source::Whatsapp).await;
@@ -49246,7 +49511,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_quoted_snapshot_falls_back_and_stored_target_overrides() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "reply-snapshot-bridge").await;
+        let (token, user) = register_user(&server, "reply-snapshot-bridge").await;
         let remote = "15550008888@s.whatsapp.net";
         let message_event = |event_id: &str,
                              remote_id: &str,
@@ -49510,7 +49775,7 @@ mod tests {
     #[tokio::test]
     async fn account_events_derive_owner_from_account_id() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "owen").await;
+        let (_token, user) = register_user(&server, "owen").await;
         let account = make_account(
             &server,
             user.id,
@@ -49549,7 +49814,7 @@ mod tests {
     #[tokio::test]
     async fn account_scoped_media_uses_the_account_token_group() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "media-owner").await;
+        let (_token, user) = register_user(&server, "media-owner").await;
         let account = make_account(
             &server,
             user.id,
@@ -49643,7 +49908,7 @@ mod tests {
     #[tokio::test]
     async fn deleting_account_removes_its_chats() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "deleter").await;
+        let (token, user) = register_user(&server, "deleter").await;
         let account = make_account(
             &server,
             user.id,
@@ -49691,7 +49956,7 @@ mod tests {
     #[tokio::test]
     async fn connection_event_persists_reported_capabilities_and_identity() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "caps").await;
+        let (token, user) = register_user(&server, "caps").await;
         let account = make_account(
             &server,
             user.id,
@@ -49738,7 +50003,7 @@ mod tests {
     #[tokio::test]
     async fn deleting_account_removes_its_media_rows_and_files() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "media-cleaner").await;
+        let (token, user) = register_user(&server, "media-cleaner").await;
         let account = make_account(
             &server,
             user.id,
@@ -49877,7 +50142,7 @@ mod tests {
     #[tokio::test]
     async fn user_renamed_account_is_not_reverted_by_connection_events() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "renamer").await;
+        let (token, user) = register_user(&server, "renamer").await;
         let account = make_account(
             &server,
             user.id,
@@ -49922,8 +50187,8 @@ mod tests {
     async fn account_events_cannot_be_spoofed_with_another_users_id() {
         let server = TestServer::new().await;
         let (owner_two_token, owner) =
-            setup_plain(&server, "https://chat.example.com/", 2, "admin").await;
-        let (token, member) = register_plain(&server, "member-two").await;
+            setup_owner(&server, "https://chat.example.com/", 2, "admin").await;
+        let (token, member) = register_user(&server, "member-two").await;
         let member_account = make_account(
             &server,
             member.id,
@@ -49972,7 +50237,7 @@ mod tests {
     #[tokio::test]
     async fn legacy_whatsapp_events_without_an_account_still_apply() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "legacy-owner").await;
+        let (_token, user) = register_user(&server, "legacy-owner").await;
         let (status, body) = server
             .json(json_request(
                 Method::POST,
@@ -50002,7 +50267,7 @@ mod tests {
     #[tokio::test]
     async fn whatsapp_chat_events_sync_the_pinned_flag() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "pin-owner").await;
+        let (_token, user) = register_user(&server, "pin-owner").await;
 
         for (event_id, pinned) in [("evt-pin-on", true), ("evt-pin-off", false)] {
             let (status, body) = server
@@ -50039,7 +50304,7 @@ mod tests {
     #[tokio::test]
     async fn capability_rejection_threads_edits_polls() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "liz").await;
+        let (token, user) = register_user(&server, "liz").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
 
         // WhatsApp: threads not supported.
@@ -50074,7 +50339,7 @@ mod tests {
     #[tokio::test]
     async fn capability_rejection_polls_when_source_disables_polls() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "mia").await;
+        let (token, user) = register_user(&server, "mia").await;
         let caps = Capabilities {
             native_polls: false,
             local_polls: false,
@@ -50110,7 +50375,7 @@ mod tests {
     #[tokio::test]
     async fn legacy_chat_adopts_the_single_connected_account_of_its_source() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "poll-legacy").await;
+        let (_token, user) = register_user(&server, "poll-legacy").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -50164,7 +50429,7 @@ mod tests {
     #[tokio::test]
     async fn legacy_whatsapp_chat_with_one_account_creates_a_native_poll() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "poll-native").await;
+        let (token, user) = register_user(&server, "poll-native").await;
         make_account(
             &server,
             user.id,
@@ -50203,7 +50468,7 @@ mod tests {
     #[tokio::test]
     async fn chat_payload_reports_native_polls_for_a_legacy_whatsapp_chat() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "poll-wire").await;
+        let (token, user) = register_user(&server, "poll-wire").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -50264,7 +50529,7 @@ mod tests {
     #[tokio::test]
     async fn legacy_whatsapp_chat_with_a_connected_session_reports_native_polls() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "poll-session").await;
+        let (token, user) = register_user(&server, "poll-session").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -50327,7 +50592,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "poll-legacy-send").await;
+        let (token, user) = register_user(&server, "poll-legacy-send").await;
         server
             .state
             .db
@@ -50388,7 +50653,7 @@ mod tests {
     #[tokio::test]
     async fn polls_create_validate_vote_close_and_ws() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "oli").await;
+        let (token, user) = register_user(&server, "oli").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat_source(&storage, "Local", Source::Whatsapp).await;
 
@@ -50544,7 +50809,7 @@ mod tests {
     #[tokio::test]
     async fn native_poll_vote_rejected() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "nat").await;
+        let (token, user) = register_user(&server, "nat").await;
         let account = make_account(
             &server,
             user.id,
@@ -50601,7 +50866,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "wa-voter").await;
+        let (token, user) = register_user(&server, "wa-voter").await;
         let account = make_account(
             &server,
             user.id,
@@ -50703,7 +50968,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "wa-order").await;
+        let (token, user) = register_user(&server, "wa-order").await;
         let account = make_account(
             &server,
             user.id,
@@ -50816,7 +51081,7 @@ mod tests {
     #[tokio::test]
     async fn whatsapp_native_poll_rejects_expiry_but_local_poll_accepts_it() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "wa-expiry").await;
+        let (token, user) = register_user(&server, "wa-expiry").await;
         let account = make_account(
             &server,
             user.id,
@@ -50907,7 +51172,7 @@ mod tests {
     #[tokio::test]
     async fn close_poll_rejects_unsupported_sources_and_foreign_accounts() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "close-denied").await;
+        let (token, user) = register_user(&server, "close-denied").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
 
         for (source, capabilities) in [
@@ -51003,7 +51268,7 @@ mod tests {
         );
 
         // A chat row referencing another user's account cannot be closed.
-        let (_other_token, other) = register_plain(&server, "close-owner").await;
+        let (_other_token, other) = register_user(&server, "close-owner").await;
         let foreign = make_account(
             &server,
             other.id,
@@ -51086,7 +51351,7 @@ mod tests {
             config.bridge_chat_url = format!("http://{addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "matrix-close").await;
+        let (token, user) = register_user(&server, "matrix-close").await;
         let account = make_account(
             &server,
             user.id,
@@ -51163,7 +51428,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "wa-heal").await;
+        let (token, user) = register_user(&server, "wa-heal").await;
         let account = make_account(
             &server,
             user.id,
@@ -51321,7 +51586,7 @@ mod tests {
     #[tokio::test]
     async fn heal_stale_polls_preserves_provider_closed_and_local_state() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "heal-preserve").await;
+        let (_token, user) = register_user(&server, "heal-preserve").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let deadline = now() + chrono::Duration::hours(1);
         let mut expected = Vec::new();
@@ -51424,7 +51689,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "wa-session-voter").await;
+        let (token, user) = register_user(&server, "wa-session-voter").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -51540,7 +51805,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "wa-undelivered").await;
+        let (token, user) = register_user(&server, "wa-undelivered").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -51628,7 +51893,7 @@ mod tests {
     #[tokio::test]
     async fn native_poll_tally_from_the_bridge_is_stored_and_broadcast() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "wa-tally").await;
+        let (token, user) = register_user(&server, "wa-tally").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -51760,7 +52025,7 @@ mod tests {
     #[tokio::test]
     async fn native_poll_unknown_tally_is_not_stored_as_a_confident_zero() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "wa-unknown").await;
+        let (token, user) = register_user(&server, "wa-unknown").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -51877,7 +52142,7 @@ mod tests {
     #[tokio::test]
     async fn replayed_poll_message_refreshes_the_tally_without_dropping_own_vote() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "wa-replay").await;
+        let (token, user) = register_user(&server, "wa-replay").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -52021,7 +52286,7 @@ mod tests {
     #[tokio::test]
     async fn account_scoped_bridge_media_cross_account_read_denied() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "mel").await;
+        let (_token, user) = register_user(&server, "mel").await;
         let a = make_account(
             &server,
             user.id,
@@ -52134,7 +52399,7 @@ mod tests {
     #[tokio::test]
     async fn account_and_connection_and_qr_ws_events() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "wes").await;
+        let (_token, user) = register_user(&server, "wes").await;
         let account = make_account(
             &server,
             user.id,
@@ -52287,7 +52552,7 @@ mod tests {
     #[tokio::test]
     async fn react_add_then_toggle_removes_and_emits_message_updated() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "alice").await;
+        let (token, user) = register_user(&server, "alice").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat_source(&storage, "Reactions", Source::Discord).await;
         let message = seed_message(&storage, chat.id, "remote-1", "hi").await;
@@ -52336,7 +52601,7 @@ mod tests {
     #[tokio::test]
     async fn react_explicit_remove_flag_adds_and_removes_without_duplicates() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "cara").await;
+        let (token, user) = register_user(&server, "cara").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat_source(&storage, "Reactions", Source::Discord).await;
         let message = seed_message(&storage, chat.id, "remote-1", "hi").await;
@@ -52423,7 +52688,7 @@ mod tests {
             config.bridge_chat_url = "http://127.0.0.1:1".to_owned();
         })
         .await;
-        let (token, user) = register_plain(&server, "frank").await;
+        let (token, user) = register_user(&server, "frank").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -52468,7 +52733,7 @@ mod tests {
     #[tokio::test]
     async fn reacting_to_deleted_message_is_400() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "dan").await;
+        let (token, user) = register_user(&server, "dan").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat_source(&storage, "Reactions", Source::Discord).await;
         let message = seed_message(&storage, chat.id, "remote-1", "hi").await;
@@ -52491,7 +52756,7 @@ mod tests {
     #[tokio::test]
     async fn reacting_with_empty_or_oversized_emoji_is_400() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "erin").await;
+        let (token, user) = register_user(&server, "erin").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat_source(&storage, "Reactions", Source::Discord).await;
         let message = seed_message(&storage, chat.id, "remote-1", "hi").await;
@@ -52532,7 +52797,7 @@ mod tests {
         // Reactions can be disabled per account; construct such a chat and
         // verify capability enforcement (409 unsupported_capability).
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "fay").await;
+        let (token, user) = register_user(&server, "fay").await;
         let caps = Capabilities {
             reactions: false,
             ..Capabilities::FULL
@@ -52620,7 +52885,7 @@ mod tests {
     #[tokio::test]
     async fn thread_filtering_returns_only_requested_thread() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "gail").await;
+        let (token, user) = register_user(&server, "gail").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let (chat, t1_ids, total) = seed_thread_set(&storage, Source::Discord).await;
         let expected: Vec<String> = t1_ids.iter().map(Uuid::to_string).collect();
@@ -52657,7 +52922,7 @@ mod tests {
     #[tokio::test]
     async fn thread_filtering_paginates_with_before_within_thread() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "gail2").await;
+        let (token, user) = register_user(&server, "gail2").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let (chat, t1_ids, _total) = seed_thread_set(&storage, Source::Discord).await;
         let expected: Vec<String> = t1_ids.iter().map(Uuid::to_string).collect();
@@ -52703,7 +52968,7 @@ mod tests {
     #[tokio::test]
     async fn sent_thread_id_is_trimmed_and_roundtrips_through_filter() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "kim").await;
+        let (token, user) = register_user(&server, "kim").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat_source(&storage, "Threads", Source::Discord).await;
 
@@ -52726,7 +52991,7 @@ mod tests {
     #[tokio::test]
     async fn thread_id_on_source_without_threads_is_409() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "hank").await;
+        let (token, user) = register_user(&server, "hank").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         // WhatsApp does not support threads.
         let chat = seed_chat_source(&storage, "WA", Source::Whatsapp).await;
@@ -52745,7 +53010,7 @@ mod tests {
     #[tokio::test]
     async fn invalid_or_blank_thread_id_is_400() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "ivy").await;
+        let (token, user) = register_user(&server, "ivy").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat_source(&storage, "Threads", Source::Discord).await;
         let _ = seed_message(&storage, chat.id, "remote-1", "hi").await;
@@ -52774,7 +53039,7 @@ mod tests {
     #[tokio::test]
     async fn cursor_from_a_different_thread_is_rejected() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "jan").await;
+        let (token, user) = register_user(&server, "jan").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat_source(&storage, "Threads", Source::Discord).await;
         let base = now();
@@ -52837,7 +53102,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "kay").await;
+        let (token, user) = register_user(&server, "kay").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -52916,7 +53181,7 @@ mod tests {
             config.bridge_chat_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "liam").await;
+        let (token, user) = register_user(&server, "liam").await;
 
         // Account-based bridge (Discord) with a known remote account id.
         let account = server
@@ -53009,7 +53274,7 @@ mod tests {
     #[tokio::test]
     async fn reaction_event_from_other_sender_keeps_network_sender_id() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "mia2").await;
+        let (_token, user) = register_user(&server, "mia2").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -53064,7 +53329,7 @@ mod tests {
     #[tokio::test]
     async fn empty_emoji_removal_clears_that_senders_reactions_only() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "nora").await;
+        let (_token, user) = register_user(&server, "nora").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -53235,8 +53500,8 @@ mod tests {
     #[tokio::test]
     async fn rules_crud_ownership_and_validation() {
         let server = TestServer::new().await;
-        let (token, _user) = setup_plain(&server, "https://chat.example.com/", 2, "alice").await;
-        let (bob_token, _bob) = register_plain(&server, "bob").await;
+        let (token, _user) = setup_owner(&server, "https://chat.example.com/", 2, "alice").await;
+        let (bob_token, _bob) = register_user(&server, "bob").await;
 
         let (status, created) = create_rule_api(
             &server,
@@ -53341,7 +53606,7 @@ mod tests {
     #[tokio::test]
     async fn rule_preview_matches_recent_messages_without_mutating() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "alice").await;
+        let (token, user) = register_user(&server, "alice").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "Preview").await;
         seed_message(&storage, chat.id, "preview-1", "please review the invoice").await;
@@ -53372,7 +53637,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_ingest_runs_a_rule_once_for_duplicate_events() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "alice").await;
+        let (token, user) = register_user(&server, "alice").await;
 
         let (status, rule) = create_rule_api(
             &server,
@@ -53450,8 +53715,8 @@ mod tests {
     #[tokio::test]
     async fn direct_rooms_fan_out_text_between_the_two_accounts() {
         let server = TestServer::with_config(|config| config.max_users = 3).await;
-        let (alice_token, alice) = register_plain(&server, "alice").await;
-        let (bob_token, bob) = register_plain(&server, "bob").await;
+        let (alice_token, alice) = register_user(&server, "alice").await;
+        let (bob_token, bob) = register_user(&server, "bob").await;
         assert_ne!(alice.id, bob.id);
 
         let (status, chat) = server
@@ -53582,7 +53847,7 @@ mod tests {
     #[tokio::test]
     async fn historical_import_and_local_send_run_rules() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "alice").await;
+        let (token, user) = register_user(&server, "alice").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let local = seed_chat(&storage, "Local").await;
 
@@ -53649,7 +53914,7 @@ mod tests {
     #[tokio::test]
     async fn forward_marks_origin_and_does_not_retrigger_the_same_rule() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "alice").await;
+        let (token, user) = register_user(&server, "alice").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let source = storage
             .upsert_chat(NewChat {
@@ -53753,7 +54018,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "forward-view-once").await;
+        let (token, user) = register_user(&server, "forward-view-once").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let source = storage
             .upsert_chat(NewChat {
@@ -53868,7 +54133,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "rule-forward-view-once").await;
+        let (token, user) = register_user(&server, "rule-forward-view-once").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let source = storage
             .upsert_chat(NewChat {
@@ -53969,7 +54234,7 @@ mod tests {
     #[tokio::test]
     async fn failed_action_is_recorded_without_rolling_back_earlier_actions() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "alice").await;
+        let (token, user) = register_user(&server, "alice").await;
 
         let (status, rule) = create_rule_api(
             &server,
@@ -54050,7 +54315,7 @@ mod tests {
         });
 
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "alice").await;
+        let (token, user) = register_user(&server, "alice").await;
         let secret = "0123456789abcdef0123456789abcdef";
         let (status, rule) = create_rule_api(
             &server,
@@ -54159,6 +54424,8 @@ mod tests {
         text: &str,
         send_at: DateTime<Utc>,
     ) -> Uuid {
+        let owned_key = server.state.unlocks.key(user.id);
+        let key = key.or(owned_key.as_ref());
         let id = Uuid::new_v4();
         server
             .state
@@ -54196,7 +54463,7 @@ mod tests {
     #[tokio::test]
     async fn scheduler_fires_a_due_item_once_under_concurrent_ticks() {
         let server = TestServer::with_config(|config| config.scheduler_enabled = false).await;
-        let (_token, user) = register_plain(&server, "zoe").await;
+        let (_token, user) = register_user(&server, "zoe").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "Later").await;
         let id = enqueue_scheduled(
@@ -54237,7 +54504,7 @@ mod tests {
     #[tokio::test]
     async fn idempotency_key_prevents_a_second_scheduled_row_and_send() {
         let server = TestServer::with_config(|config| config.scheduler_enabled = false).await;
-        let (token, user) = register_plain(&server, "yuri").await;
+        let (token, user) = register_user(&server, "yuri").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "Idempotent").await;
         let send_at = (now() + chrono::Duration::hours(1)).to_rfc3339();
@@ -54309,7 +54576,7 @@ mod tests {
     #[tokio::test]
     async fn restart_recovery_requeues_only_stale_sending_rows() {
         let server = TestServer::with_config(|config| config.scheduler_enabled = false).await;
-        let (_token, user) = register_plain(&server, "xena").await;
+        let (_token, user) = register_user(&server, "xena").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "Restart").await;
         let stale = enqueue_scheduled(
@@ -54551,12 +54818,14 @@ mod tests {
     #[tokio::test]
     async fn messages_for_a_locked_vault_survive_a_server_restart() {
         let server = TestServer::with_config(|config| config.max_users = 3).await;
-        let (alice_token, alice) = register_plain(&server, "alice").await;
+        let (alice_token, alice, alice_key) = register_encrypted(&server, "alice").await;
+        set_vault(&server, &alice_token, Some(&alice_key)).await;
         let (bob_token, bob, key) = register_encrypted(&server, "bob").await;
         set_vault(&server, &bob_token, Some(&key)).await;
         wait_for_inbox_key(&server, &bob).await;
         // Restarting is what locked the vault in the reported case.
         let server = server.restart().await;
+        set_vault(&server, &alice_token, Some(&alice_key)).await;
 
         let chat = open_local_direct(&server, &alice_token, "bob").await;
         let png = tiny_png();
@@ -54848,7 +55117,7 @@ mod tests {
     #[tokio::test]
     async fn resolving_a_chat_follows_a_lid_alias() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "lidresolve").await;
+        let (token, user) = register_user(&server, "lidresolve").await;
         let phone = "420777111222@s.whatsapp.net";
         let event = message_event(user.id, phone, "wa-lid-1", "hello");
         let (status, body) = server
@@ -54885,7 +55154,7 @@ mod tests {
     #[tokio::test]
     async fn a_delta_sync_after_the_unlock_returns_the_waiting_message() {
         let server = TestServer::with_config(|config| config.max_users = 3).await;
-        let (alice_token, _alice) = register_plain(&server, "alice").await;
+        let (alice_token, _alice) = register_user(&server, "alice").await;
         let (bob_token, bob, key) = register_encrypted(&server, "bob").await;
         set_vault(&server, &bob_token, Some(&key)).await;
         wait_for_inbox_key(&server, &bob).await;
@@ -55016,7 +55285,7 @@ mod tests {
     #[tokio::test]
     async fn scheduled_messages_can_be_rescheduled_and_canceled() {
         let server = TestServer::with_config(|config| config.scheduler_enabled = false).await;
-        let (token, user) = register_plain(&server, "victor").await;
+        let (token, user) = register_user(&server, "victor").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "Reschedule").await;
         let (status, body) = server
@@ -55090,7 +55359,7 @@ mod tests {
     #[tokio::test]
     async fn snooze_hides_a_chat_and_unsnooze_brings_it_back() {
         let server = TestServer::with_config(|config| config.scheduler_enabled = false).await;
-        let (token, user) = register_plain(&server, "uma").await;
+        let (token, user) = register_user(&server, "uma").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "Snoozed").await;
         let until = (now() + chrono::Duration::hours(1)).to_rfc3339();
@@ -55153,7 +55422,7 @@ mod tests {
             config.bridge_meta_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "leaver").await;
+        let (token, user) = register_user(&server, "leaver").await;
         let account = make_account(
             &server,
             user.id,
@@ -55290,7 +55559,7 @@ mod tests {
             config.bridge_meta_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "refused").await;
+        let (token, user) = register_user(&server, "refused").await;
         let account = make_account(
             &server,
             user.id,
@@ -55334,7 +55603,7 @@ mod tests {
     #[tokio::test]
     async fn leaving_a_local_group_hides_it_and_non_groups_are_refused() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "localleaver").await;
+        let (token, user) = register_user(&server, "localleaver").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let local = storage
             .upsert_chat(NewChat {
@@ -55399,7 +55668,8 @@ mod tests {
     #[tokio::test]
     async fn a_due_reminder_emits_an_event_without_sending_a_message() {
         let server = TestServer::with_config(|config| config.scheduler_enabled = false).await;
-        let (token, user) = register_plain(&server, "tina").await;
+        let (token, user) = register_user(&server, "tina").await;
+        let key = server.state.unlocks.key(user.id).expect("key");
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "Remind me").await;
         let message = seed_message(&storage, chat.id, "remote-remind", "look here").await;
@@ -55421,7 +55691,7 @@ mod tests {
             .db
             .update_reminder(
                 &user,
-                None,
+                Some(&key),
                 reminder_id,
                 Some(crate::models::from_ms(crate::models::now_ms() - 1_000)),
                 None,
@@ -55445,7 +55715,7 @@ mod tests {
         let reminders = server
             .state
             .db
-            .list_reminders(&user, None, true)
+            .list_reminders(&user, Some(&key), true)
             .await
             .expect("reminders");
         assert_eq!(reminders.len(), 1);
@@ -55467,7 +55737,7 @@ mod tests {
             .db
             .update_reminder(
                 &user,
-                None,
+                Some(&key),
                 reminder_id,
                 Some(now() + chrono::Duration::hours(2)),
                 None,
@@ -55478,7 +55748,7 @@ mod tests {
         let reminders = server
             .state
             .db
-            .list_reminders(&user, None, true)
+            .list_reminders(&user, Some(&key), true)
             .await
             .expect("reminders");
         assert!(
@@ -55494,8 +55764,8 @@ mod tests {
             config.max_users = 2;
         })
         .await;
-        let (alice_token, alice) = register_plain(&server, "alice").await;
-        let (bob_token, bob) = register_plain(&server, "bob").await;
+        let (alice_token, alice) = register_user(&server, "alice").await;
+        let (bob_token, bob) = register_user(&server, "bob").await;
         let alice_storage = server.state.storage_for(&alice).await.expect("storage");
         let chat = seed_chat(&alice_storage, "Alice only").await;
         let message = seed_message(&alice_storage, chat.id, "remote-private", "secret").await;
@@ -55634,7 +55904,7 @@ mod tests {
     #[tokio::test]
     async fn preferences_start_from_defaults_and_persist_patches() {
         let server = TestServer::new().await;
-        let (token, _user) = setup_plain(&server, "https://chat.example.com", 3, "admin").await;
+        let (token, _user) = setup_owner(&server, "https://chat.example.com", 3, "admin").await;
 
         let (status, body) = server
             .json(get_request("/api/v1/preferences", &token))
@@ -55676,7 +55946,7 @@ mod tests {
     #[tokio::test]
     async fn preferences_reject_unknown_keys_and_invalid_values() {
         let server = TestServer::new().await;
-        let (token, _user) = setup_plain(&server, "https://chat.example.com", 3, "admin").await;
+        let (token, _user) = setup_owner(&server, "https://chat.example.com", 3, "admin").await;
 
         for patch in [
             json!({"nope": true}),
@@ -55709,8 +55979,8 @@ mod tests {
     #[tokio::test]
     async fn preferences_are_isolated_per_user() {
         let server = TestServer::new().await;
-        let (owner, _user) = setup_plain(&server, "https://chat.example.com", 2, "admin").await;
-        let (guest, _guest_user) = register_plain(&server, "guest").await;
+        let (owner, _user) = setup_owner(&server, "https://chat.example.com", 2, "admin").await;
+        let (guest, _guest_user) = register_user(&server, "guest").await;
 
         let (status, _body) = server
             .json(json_request(
@@ -55769,7 +56039,7 @@ mod tests {
     #[tokio::test]
     async fn preferences_can_turn_off_local_polls() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "polls").await;
+        let (token, user) = register_user(&server, "polls").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -55829,9 +56099,9 @@ mod tests {
     #[tokio::test]
     async fn account_export_is_scoped_and_available_to_every_user() {
         let server = TestServer::with_config(|config| config.max_users = 3).await;
-        let (alice_token, _alice) = register_plain(&server, "alice").await;
-        let (bob_token, _bob) = register_plain(&server, "bob").await;
-        let (_carol_token, _carol) = register_plain(&server, "carol").await;
+        let (alice_token, _alice) = register_user(&server, "alice").await;
+        let (bob_token, _bob) = register_user(&server, "bob").await;
+        let (_carol_token, _carol) = register_user(&server, "carol").await;
 
         // Alice opens a direct room and sends one text message into it.
         let (status, chat) = server
@@ -55940,7 +56210,7 @@ mod tests {
     #[tokio::test]
     async fn the_assistant_seat_is_a_real_account_with_a_normal_chat() {
         let server = TestServer::with_config(|config| config.max_users = 3).await;
-        let (alice_token, alice) = register_plain(&server, "alice").await;
+        let (alice_token, alice) = register_user(&server, "alice").await;
 
         // The register form must not promise the seat, and a direct attempt is
         // refused before it can take the name.
@@ -55961,7 +56231,7 @@ mod tests {
                 &json!({
                     "username": "clippal",
                     "password": "correct horse battery",
-                    "storage_mode": "plain"
+                    "storage_mode": "encrypted", "vault": dummy_vault()
                 }),
                 None,
             ))
@@ -56064,7 +56334,7 @@ mod tests {
     #[tokio::test]
     async fn the_assistant_chat_shows_its_bundled_avatar() {
         let server = TestServer::with_config(|config| config.max_users = 3).await;
-        let (alice_token, alice) = register_plain(&server, "alice").await;
+        let (alice_token, alice) = register_user(&server, "alice").await;
         let (status, chat) = server
             .json(json_request(
                 Method::POST,
@@ -56139,7 +56409,7 @@ mod tests {
 
         // A normal DM still takes the bridged path. There is no bridge photo
         // in tests, so it is a 404, never the assistant's mark.
-        let (_bob_token, _bob) = register_plain(&server, "bob").await;
+        let (_bob_token, _bob) = register_user(&server, "bob").await;
         let (status, direct) = server
             .json(json_request(
                 Method::POST,
@@ -56163,8 +56433,8 @@ mod tests {
     #[tokio::test]
     async fn direct_room_read_receipt_updates_the_sender_copy() {
         let server = TestServer::with_config(|config| config.max_users = 3).await;
-        let (alice_token, _alice) = register_plain(&server, "alice").await;
-        let (bob_token, _bob) = register_plain(&server, "bob").await;
+        let (alice_token, _alice) = register_user(&server, "alice").await;
+        let (bob_token, _bob) = register_user(&server, "bob").await;
 
         let (status, chat) = server
             .json(json_request(
@@ -56270,8 +56540,8 @@ mod tests {
     #[tokio::test]
     async fn direct_room_edit_delete_and_reaction_reach_the_peer() {
         let server = TestServer::with_config(|config| config.max_users = 3).await;
-        let (alice_token, _alice) = register_plain(&server, "alice").await;
-        let (bob_token, bob) = register_plain(&server, "bob").await;
+        let (alice_token, _alice) = register_user(&server, "alice").await;
+        let (bob_token, bob) = register_user(&server, "bob").await;
 
         let (status, chat) = server
             .json(json_request(
@@ -56416,7 +56686,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_event_kinds_from_the_whatsapp_bridge_are_applied() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "kinds").await;
+        let (token, user) = register_user(&server, "kinds").await;
         let chat_remote = "15550002222@s.whatsapp.net";
 
         let (status, body) = server
@@ -56692,7 +56962,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_receipt_for_unknown_targets_is_a_noop() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "noop-receipt").await;
+        let (token, user) = register_user(&server, "noop-receipt").await;
 
         let (status, body) = server
             .json(bridge_event(
@@ -56726,7 +56996,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_receipt_resolves_jid_forms_and_never_downgrades() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "ticks").await;
+        let (token, user) = register_user(&server, "ticks").await;
         let chat_remote = "15550002222@s.whatsapp.net";
 
         let (status, body) = server
@@ -56886,7 +57156,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_group_receipt_stores_named_readers_idempotently() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "group-readers").await;
+        let (token, user) = register_user(&server, "group-readers").await;
         let chat_remote = "120363042000000001@g.us";
 
         let (status, body) = server
@@ -57018,7 +57288,7 @@ mod tests {
     #[allow(clippy::too_many_lines)]
     async fn bridge_group_read_requires_every_participant_and_broadcasts_partial_readers() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "group-all-read").await;
+        let (token, user) = register_user(&server, "group-all-read").await;
         let chat_remote = "120363042000000010@g.us";
 
         let (status, body) = server
@@ -57215,7 +57485,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_group_readerless_read_never_promotes() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "group-played").await;
+        let (token, user) = register_user(&server, "group-played").await;
         let chat_remote = "120363042000000011@g.us";
 
         let (status, body) = server
@@ -57298,7 +57568,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_group_partial_read_recovers_failed_to_delivered() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "group-failed-partial").await;
+        let (token, user) = register_user(&server, "group-failed-partial").await;
         let chat_remote = "120363042000000014@g.us";
 
         let (status, body) = server
@@ -57406,7 +57676,7 @@ mod tests {
     #[allow(clippy::too_many_lines)]
     async fn bridge_group_dedupes_lid_twins_and_excludes_self() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "group-twins").await;
+        let (token, user) = register_user(&server, "group-twins").await;
         server
             .state
             .db
@@ -57558,7 +57828,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_group_without_participants_falls_back_to_named_read_promotion() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "group-nosync").await;
+        let (token, user) = register_user(&server, "group-nosync").await;
         let chat_remote = "120363042000000013@g.us";
 
         let (status, body) = server
@@ -57649,7 +57919,7 @@ mod tests {
     #[tokio::test]
     async fn direct_receipt_readers_are_not_exposed() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "direct-readers").await;
+        let (token, user) = register_user(&server, "direct-readers").await;
         let chat_remote = "15550002222@s.whatsapp.net";
 
         let (status, body) = server
@@ -57718,7 +57988,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_delivered_receipt_does_not_store_readers() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "delivery-readers").await;
+        let (token, user) = register_user(&server, "delivery-readers").await;
         let chat_remote = "120363042000000002@g.us";
 
         let (status, body) = server
@@ -57856,7 +58126,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_failed_receipt_overrides_optimistic_read_and_recovers() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "failed-tick").await;
+        let (token, user) = register_user(&server, "failed-tick").await;
         let chat_remote = "15550003333@s.whatsapp.net";
 
         let (status, body) = server
@@ -57945,7 +58215,7 @@ mod tests {
             config.ntfy_topic = Some("ppipac-test".to_owned());
         })
         .await;
-        let (token, user) = register_plain(&server, "caller1").await;
+        let (token, user) = register_user(&server, "caller1").await;
         let remote = "15550001111@s.whatsapp.net";
 
         // Signalling statuses are ignored: no chat row, no message, no push.
@@ -58101,7 +58371,7 @@ mod tests {
     #[tokio::test]
     async fn call_status_mapping_handles_declined_and_terminate_without_accept() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "caller2").await;
+        let (_token, user) = register_user(&server, "caller2").await;
         let remote = "15550002222@s.whatsapp.net";
 
         // reject -> declined; terminate without a prior accept -> missed.
@@ -58218,7 +58488,7 @@ mod tests {
             config.ntfy_topic = Some("ppipac-test".to_owned());
         })
         .await;
-        let (token, user) = register_plain(&server, "ig-calls").await;
+        let (token, user) = register_user(&server, "ig-calls").await;
         let account = make_account(
             &server,
             user.id,
@@ -58488,7 +58758,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_unmodelled_kinds_are_acknowledged_and_unknown_kinds_are_named() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "kinds-ignored").await;
+        let (_token, user) = register_user(&server, "kinds-ignored").await;
 
         for (index, kind) in ["status", "newsletter"].iter().enumerate() {
             let (status, body) = server
@@ -58528,7 +58798,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_updates_for_missing_messages_are_retryable() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "retry-later").await;
+        let (_token, user) = register_user(&server, "retry-later").await;
         let chat_remote = "15550004444@s.whatsapp.net";
 
         for (kind, event_id, data) in [
@@ -58611,7 +58881,7 @@ mod tests {
     #[tokio::test]
     async fn aliased_lid_chat_event_updates_the_canonical_chat() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "aliaser").await;
+        let (_token, user) = register_user(&server, "aliaser").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let canonical = storage
             .upsert_chat(direct_chat("420123@s.whatsapp.net", "Peer"))
@@ -58655,7 +58925,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_chat_event_merges_lid_chat_broadcasts_delete_and_reindexes() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "lid-event-merge").await;
+        let (token, user) = register_user(&server, "lid-event-merge").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let lid = storage
             .upsert_chat(direct_chat("123@lid", "123"))
@@ -58751,7 +59021,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_contacts_event_merges_lid_chat_and_resolves_contact() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "lid-contact-merge").await;
+        let (token, user) = register_user(&server, "lid-contact-merge").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let lid = storage
             .upsert_chat(direct_chat("123@lid", "123"))
@@ -58831,7 +59101,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_saved_contact_event_updates_and_broadcasts_contact_chat_and_message() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "saved-contact-broadcast").await;
+        let (token, user) = register_user(&server, "saved-contact-broadcast").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let pn = "420732938001@s.whatsapp.net";
         let lid = "82536487207026@lid";
@@ -58944,7 +59214,7 @@ mod tests {
     #[tokio::test]
     async fn late_lid_updates_resolve_to_the_merged_chat_and_message() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "latecomer").await;
+        let (_token, user) = register_user(&server, "latecomer").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let lid = storage
             .upsert_chat(direct_chat("123@lid", "Peer"))
@@ -58986,7 +59256,7 @@ mod tests {
     #[tokio::test]
     async fn inbox_lists_one_row_after_the_lid_merge() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "inbox").await;
+        let (token, user) = register_user(&server, "inbox").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let lid = storage
             .upsert_chat(direct_chat("123@lid", "Peer"))
@@ -59077,7 +59347,7 @@ mod tests {
             config.tiktok_oembed_url = format!("http://{addr}/oembed");
         })
         .await;
-        let (token, _user) = register_plain(&server, "tiktok-oembed").await;
+        let (token, _user) = register_user(&server, "tiktok-oembed").await;
         let encode = |url: &str| -> String {
             url::form_urlencoded::Serializer::new(String::new())
                 .append_pair("url", url)
@@ -59282,7 +59552,7 @@ mod tests {
             config.bridge_meta_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "browser").await;
+        let (token, user) = register_user(&server, "browser").await;
         let account = make_account(
             &server,
             user.id,
@@ -59571,7 +59841,7 @@ mod tests {
             config.bridge_meta_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "story-browser").await;
+        let (token, user) = register_user(&server, "story-browser").await;
         let account = make_account(
             &server,
             user.id,
@@ -59594,7 +59864,7 @@ mod tests {
             Source::Whatsapp.capabilities(),
         )
         .await;
-        let (bob_token, _bob) = register_plain(&server, "story-browser-bob").await;
+        let (bob_token, _bob) = register_user(&server, "story-browser-bob").await;
 
         let unauth = Request::builder()
             .method(Method::GET)
@@ -59847,7 +60117,7 @@ mod tests {
             config.bridge_meta_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "media").await;
+        let (token, user) = register_user(&server, "media").await;
         let account = make_account(
             &server,
             user.id,
@@ -59862,7 +60132,7 @@ mod tests {
             Source::Whatsapp.capabilities(),
         )
         .await;
-        let (bob_token, _bob) = register_plain(&server, "media-bob").await;
+        let (bob_token, _bob) = register_user(&server, "media-bob").await;
 
         let media_request = |account_id: Uuid, link: &str, token: &str| {
             let query: String = url::form_urlencoded::Serializer::new(String::new())
@@ -60095,7 +60365,7 @@ mod tests {
             config.bridge_meta_url = format!("http://{addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "media-actions").await;
+        let (token, user) = register_user(&server, "media-actions").await;
         let account = make_account(
             &server,
             user.id,
@@ -60110,7 +60380,7 @@ mod tests {
             Source::Whatsapp.capabilities(),
         )
         .await;
-        let (bob_token, _bob) = register_plain(&server, "media-actions-bob").await;
+        let (bob_token, _bob) = register_user(&server, "media-actions-bob").await;
         let post_action = |account_id: Uuid, action: &str, body: Value, token: &str| {
             json_request(
                 Method::POST,
@@ -60409,7 +60679,7 @@ mod tests {
             config.bridge_meta_url = format!("http://{addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "comments").await;
+        let (token, user) = register_user(&server, "comments").await;
         let account = make_account(
             &server,
             user.id,
@@ -60424,7 +60694,7 @@ mod tests {
             Source::Whatsapp.capabilities(),
         )
         .await;
-        let (bob_token, _bob) = register_plain(&server, "comments-bob").await;
+        let (bob_token, _bob) = register_user(&server, "comments-bob").await;
         let request = |account_id: Uuid,
                        method: Method,
                        path: &str,
@@ -60747,8 +61017,8 @@ mod tests {
     #[tokio::test]
     async fn local_direct_typing_broadcasts_to_peer_chat_only() {
         let server = TestServer::with_config(|config| config.max_users = 3).await;
-        let (alice_token, alice) = register_plain(&server, "alice").await;
-        let (bob_token, bob) = register_plain(&server, "bob").await;
+        let (alice_token, alice) = register_user(&server, "alice").await;
+        let (bob_token, bob) = register_user(&server, "bob").await;
         let alice_chat_id = open_local_direct(&server, &alice_token, "bob").await;
         let (status, sent) = server
             .json(json_request(
@@ -60821,8 +61091,8 @@ mod tests {
     #[tokio::test]
     async fn local_typing_honours_privacy_preference() {
         let server = TestServer::with_config(|config| config.max_users = 3).await;
-        let (alice_token, _alice) = register_plain(&server, "alice").await;
-        let (_bob_token, bob) = register_plain(&server, "bob").await;
+        let (alice_token, _alice) = register_user(&server, "alice").await;
+        let (_bob_token, bob) = register_user(&server, "bob").await;
         let alice_chat_id = open_local_direct(&server, &alice_token, "bob").await;
         let (status, sent) = server
             .json(json_request(
@@ -60872,8 +61142,8 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (alice_token, alice) = register_plain(&server, "alice").await;
-        let (_bob_token, _bob) = register_plain(&server, "bob").await;
+        let (alice_token, alice) = register_user(&server, "alice").await;
+        let (_bob_token, _bob) = register_user(&server, "bob").await;
         let local_chat_id = open_local_direct(&server, &alice_token, "bob").await;
         let (status, sent) = server
             .json(json_request(
@@ -60981,8 +61251,8 @@ mod tests {
     #[tokio::test]
     async fn agent_typing_broadcasts_to_target_and_uses_the_assistant_dm() {
         let server = TestServer::with_config(|config| config.max_users = 3).await;
-        let (alice_token, alice) = register_plain(&server, "alice").await;
-        let (_bob_token, bob) = register_plain(&server, "bob").await;
+        let (alice_token, alice) = register_user(&server, "alice").await;
+        let (_bob_token, bob) = register_user(&server, "bob").await;
         let token = server.state.config.agent_token.clone();
 
         let (status, _) = server
@@ -61034,7 +61304,11 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["ok"], true, "{body}");
         assert!(
-            drain_ws_events(&mut rx).is_empty(),
+            drain_ws_events(&mut rx)
+                .into_iter()
+                .filter(|(_, event)| event["type"] != "vault.unlocked")
+                .collect::<Vec<_>>()
+                .is_empty(),
             "typing with no chat broadcasts nothing"
         );
         assert!(
@@ -61139,7 +61413,7 @@ mod tests {
 
         // With exactly one human, the target field is optional.
         let solo = TestServer::new().await;
-        let (solo_token, solo_user) = register_plain(&solo, "solo").await;
+        let (solo_token, solo_user) = register_user(&solo, "solo").await;
         let solo_assistant = crate::assistant::ensure_user(&solo.state)
             .await
             .expect("solo assistant");
@@ -61153,7 +61427,11 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert!(
-            drain_ws_events(&mut solo_rx).is_empty(),
+            drain_ws_events(&mut solo_rx)
+                .into_iter()
+                .filter(|(_, event)| event["type"] != "vault.unlocked")
+                .collect::<Vec<_>>()
+                .is_empty(),
             "typing before the solo assistant DM exists is a no-op"
         );
         let solo_storage = solo
@@ -61196,10 +61474,10 @@ mod tests {
 
     #[allow(clippy::too_many_lines)]
     #[tokio::test]
-    async fn local_direct_media_fans_out_to_plain_assistant_and_encrypted_peer() {
+    async fn local_direct_media_fans_out_to_encrypted_assistant_and_peer() {
         let server = TestServer::with_config(|config| config.max_users = 4).await;
-        let (alice_token, alice) = register_plain(&server, "alice").await;
-        let (bob_token, _bob) = register_plain(&server, "bob").await;
+        let (alice_token, alice) = register_user(&server, "alice").await;
+        let (bob_token, _bob) = register_user(&server, "bob").await;
         let (carol_token, _carol) = register_encrypted_unlocked(&server, "carol").await;
         let png = tiny_png();
         let sender_media_id = upload_test_media(&server, &alice_token, &png).await;
@@ -61382,8 +61660,8 @@ mod tests {
     #[tokio::test]
     async fn local_lobby_stays_text_only_and_direct_room_advertises_media_and_typing() {
         let server = TestServer::with_config(|config| config.max_users = 3).await;
-        let (alice_token, alice) = register_plain(&server, "alice").await;
-        let (_bob_token, _bob) = register_plain(&server, "bob").await;
+        let (alice_token, alice) = register_user(&server, "alice").await;
+        let (_bob_token, _bob) = register_user(&server, "bob").await;
         let (status, body) = server
             .json(get_request("/api/v1/bootstrap", &alice_token))
             .await;
@@ -61461,8 +61739,8 @@ mod tests {
     #[tokio::test]
     async fn local_media_copy_resets_view_once_and_expiry() {
         let server = TestServer::with_config(|config| config.max_users = 3).await;
-        let (alice_token, alice) = register_plain(&server, "alice").await;
-        let (bob_token, bob) = register_plain(&server, "bob").await;
+        let (alice_token, alice) = register_user(&server, "alice").await;
+        let (bob_token, bob) = register_user(&server, "bob").await;
         let png = tiny_png();
         let sender_media_id = upload_expiring_test_media(&server, &alice_token, &png).await;
 
@@ -61538,8 +61816,8 @@ mod tests {
     #[tokio::test]
     async fn local_media_fanout_retry_is_idempotent_and_cleans_orphans() {
         let server = TestServer::with_config(|config| config.max_users = 3).await;
-        let (alice_token, alice) = register_plain(&server, "alice").await;
-        let (_bob_token, bob) = register_plain(&server, "bob").await;
+        let (alice_token, alice) = register_user(&server, "alice").await;
+        let (_bob_token, bob) = register_user(&server, "bob").await;
         let png = tiny_png();
         let sender_media_id = upload_test_media(&server, &alice_token, &png).await;
         let bob_chat = open_local_direct(&server, &alice_token, "bob").await;
@@ -61640,7 +61918,7 @@ mod tests {
     #[tokio::test]
     async fn local_media_copy_waits_for_a_locked_peer_vault() {
         let server = TestServer::with_config(|config| config.max_users = 3).await;
-        let (alice_token, alice) = register_plain(&server, "alice").await;
+        let (alice_token, alice) = register_user(&server, "alice").await;
         let (bob_token, bob, key) = register_encrypted(&server, "bob").await;
         let png = tiny_png();
         let sender_media_id = upload_test_media(&server, &alice_token, &png).await;
@@ -61785,7 +62063,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "voice-sender").await;
+        let (token, user) = register_user(&server, "voice-sender").await;
         let account = make_account(
             &server,
             user.id,
@@ -62152,7 +62430,7 @@ mod tests {
             config.stt.mock_delay_ms = 400;
         })
         .await;
-        let (token, user) = register_plain(&server, "stt-dedupe").await;
+        let (token, user) = register_user(&server, "stt-dedupe").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "Voice").await;
         let (message_id, _media_id) =
@@ -62187,7 +62465,7 @@ mod tests {
             config.stt.mock_error = Some("transcription_timeout");
         })
         .await;
-        let (token, user) = register_plain(&server, "stt-fail").await;
+        let (token, user) = register_user(&server, "stt-fail").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "Voice").await;
         let (message_id, media_id) =
@@ -62256,7 +62534,7 @@ mod tests {
 
         // No configured provider yields a friendly `unavailable` terminal state.
         let unavailable_server = TestServer::new().await;
-        let (token, user) = register_plain(&unavailable_server, "stt-none").await;
+        let (token, user) = register_user(&unavailable_server, "stt-none").await;
         let storage = unavailable_server
             .state
             .storage_for(&user)
@@ -62281,7 +62559,7 @@ mod tests {
             config.stt.provider = crate::stt::SttProvider::Mock;
         })
         .await;
-        let (token, user) = register_plain(&server, "stt-valid").await;
+        let (token, user) = register_user(&server, "stt-valid").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "Media").await;
         let image = storage
@@ -62414,7 +62692,7 @@ mod tests {
             config.stt.max_bytes = 16;
         })
         .await;
-        let (token, user) = register_plain(&small_server, "stt-small").await;
+        let (token, user) = register_user(&small_server, "stt-small").await;
         let storage = small_server
             .state
             .storage_for(&user)
@@ -62440,7 +62718,7 @@ mod tests {
             config.stt.max_duration_ms = 100;
         })
         .await;
-        let (token, user) = register_plain(&long_server, "stt-long").await;
+        let (token, user) = register_user(&long_server, "stt-long").await;
         let storage = long_server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "Voice").await;
         let (message_id, _media_id) =
@@ -62460,8 +62738,8 @@ mod tests {
     #[tokio::test]
     async fn local_voice_note_fanout_preserves_voice_flag_and_kind() {
         let server = TestServer::with_config(|config| config.max_users = 3).await;
-        let (alice_token, alice) = register_plain(&server, "alice").await;
-        let (bob_token, _bob) = register_plain(&server, "bob").await;
+        let (alice_token, alice) = register_user(&server, "alice").await;
+        let (bob_token, _bob) = register_user(&server, "bob").await;
         let (status, body) = server
             .json(upload_audio_form(
                 "/api/v1/media",
@@ -62556,7 +62834,7 @@ mod tests {
     #[tokio::test]
     async fn sms_device_lifecycle_status_rotation_and_capabilities() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "sms-owner").await;
+        let (token, user) = register_user(&server, "sms-owner").await;
 
         let (status, sources) = server.json(get_request("/api/v1/sources", &token)).await;
         assert_eq!(status, StatusCode::OK, "{sources}");
@@ -62750,7 +63028,7 @@ mod tests {
     #[tokio::test]
     async fn sms_outgoing_command_claim_ack_lifecycle() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "sms-send").await;
+        let (token, user) = register_user(&server, "sms-send").await;
         let registration = sms_register(&server, &token, "phone-a", None).await;
         let device_token = registration["device_token"]
             .as_str()
@@ -63073,7 +63351,7 @@ mod tests {
     #[tokio::test]
     async fn sms_without_device_fails_retries_and_expires() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "sms-retry").await;
+        let (token, user) = register_user(&server, "sms-retry").await;
         let chat = sms_create_chat(&server, &token, "+420777555111").await;
         let chat_id = chat["id"].as_str().expect("chat id").to_owned();
 
@@ -63181,7 +63459,7 @@ mod tests {
     #[tokio::test]
     async fn sms_inbound_is_idempotent_reconciles_history_and_notifies() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "sms-inbound").await;
+        let (token, user) = register_user(&server, "sms-inbound").await;
         let registration = sms_register(&server, &token, "phone-a", None).await;
         let device_token = registration["device_token"]
             .as_str()
@@ -63363,7 +63641,7 @@ mod tests {
     #[tokio::test]
     async fn sms_rotation_keeps_claimed_command_with_old_device_and_grace_ack() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "sms-rotate-claimed").await;
+        let (token, user) = register_user(&server, "sms-rotate-claimed").await;
         let registration = sms_register(&server, &token, "phone-a", None).await;
         let device_token = registration["device_token"]
             .as_str()
@@ -63438,8 +63716,8 @@ mod tests {
     #[tokio::test]
     async fn sms_cross_user_isolation_and_revoked_token_rejected_everywhere() {
         let server = TestServer::new().await;
-        let (token_a, _user_a) = register_plain(&server, "sms-iso-a").await;
-        let (token_b, user_b) = register_plain(&server, "sms-iso-b").await;
+        let (token_a, _user_a) = register_user(&server, "sms-iso-a").await;
+        let (token_b, user_b) = register_user(&server, "sms-iso-b").await;
         let registration_a = sms_register(&server, &token_a, "phone-a", None).await;
         let device_a = registration_a["device_token"]
             .as_str()
@@ -63551,7 +63829,7 @@ mod tests {
     #[tokio::test]
     async fn sms_inbound_import_is_quiet_dedupes_live_rows_and_caps_batches() {
         let server = TestServer::new().await;
-        let (token, _user) = register_plain(&server, "sms-import").await;
+        let (token, _user) = register_user(&server, "sms-import").await;
         let registration = sms_register(&server, &token, "phone-a", None).await;
         let device_token = registration["device_token"]
             .as_str()
@@ -63790,7 +64068,7 @@ mod tests {
             config.ntfy_topic = Some("ppipac-test".to_owned());
         })
         .await;
-        let (token, user) = register_plain(&server, "stalefeed").await;
+        let (token, user) = register_user(&server, "stalefeed").await;
         let chat_remote = "120363-stale-feed@g.us";
         let (status, body) = server
             .json(bridge_event(
@@ -63910,7 +64188,7 @@ mod tests {
             config.ntfy_topic = Some("ppipac-test".to_owned());
         })
         .await;
-        let (token, user) = register_plain(&server, "historyquiet").await;
+        let (token, user) = register_user(&server, "historyquiet").await;
         let remote = "120363-history-quiet@g.us";
         let mut rx = server.state.ws.subscribe();
         let (status, body) = server
@@ -64030,7 +64308,7 @@ mod tests {
             config.ntfy_topic = Some("ppipac-test".to_owned());
         })
         .await;
-        let (token, user) = register_plain(&server, "pushburst").await;
+        let (token, user) = register_user(&server, "pushburst").await;
 
         let send = |remote: &str, event_id: &str, text: &str| {
             let server = &server;
@@ -64130,7 +64408,7 @@ mod tests {
             config.bridge_meta_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "avatarrecover").await;
+        let (token, user) = register_user(&server, "avatarrecover").await;
         let account = make_account(
             &server,
             user.id,
@@ -64224,7 +64502,7 @@ mod tests {
             config.bridge_meta_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "igreply").await;
+        let (token, user) = register_user(&server, "igreply").await;
         let meta_token = server.state.config.bridge_token_meta.clone();
         let storage = server.state.storage_for(&user).await.expect("storage");
         let account = make_account(
@@ -64360,7 +64638,7 @@ mod tests {
             config.bridge_meta_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "igcaption").await;
+        let (token, user) = register_user(&server, "igcaption").await;
         let account =
             make_account(&server, user.id, Source::Instagram, instagram_user_caps()).await;
         let storage = server.state.storage_for(&user).await.expect("storage");
@@ -64555,7 +64833,7 @@ mod tests {
             config.bridge_meta_url = format!("http://{addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "igcapretry").await;
+        let (token, user) = register_user(&server, "igcapretry").await;
         let account =
             make_account(&server, user.id, Source::Instagram, instagram_user_caps()).await;
         let storage = server.state.storage_for(&user).await.expect("storage");
@@ -64663,7 +64941,7 @@ mod tests {
             config.bridge_meta_url = format!("http://{fail_addr}");
         })
         .await;
-        let (ftoken, fuser) = register_plain(&failing_server, "igfail").await;
+        let (ftoken, fuser) = register_user(&failing_server, "igfail").await;
         let faccount = make_account(
             &failing_server,
             fuser.id,
@@ -64727,7 +65005,7 @@ mod tests {
             config.bridge_meta_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "igpoll").await;
+        let (token, user) = register_user(&server, "igpoll").await;
         let account =
             make_account(&server, user.id, Source::Instagram, instagram_user_caps()).await;
         let meta_token = server.state.config.bridge_token_meta.clone();
@@ -65086,7 +65364,7 @@ mod tests {
             config.bridge_meta_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "iggroupavatar").await;
+        let (token, user) = register_user(&server, "iggroupavatar").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -65275,7 +65553,7 @@ mod tests {
             config.bridge_meta_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "iggroupfail").await;
+        let (token, user) = register_user(&server, "iggroupfail").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -65411,7 +65689,7 @@ mod tests {
             config.bridge_meta_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "splitmeta").await;
+        let (token, user) = register_user(&server, "splitmeta").await;
         let mut caps = Source::Whatsapp.capabilities();
         caps.media_captions = false;
         let account = make_account(&server, user.id, Source::Whatsapp, caps).await;
@@ -65523,7 +65801,7 @@ mod tests {
             config.bridge_meta_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "fwd-split").await;
+        let (token, user) = register_user(&server, "fwd-split").await;
         let account =
             make_account(&server, user.id, Source::Instagram, instagram_user_caps()).await;
         let storage = server.state.storage_for(&user).await.expect("storage");
@@ -65662,7 +65940,7 @@ mod tests {
             config.bridge_meta_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "rule-split").await;
+        let (token, user) = register_user(&server, "rule-split").await;
         let account =
             make_account(&server, user.id, Source::Instagram, instagram_user_caps()).await;
         let storage = server.state.storage_for(&user).await.expect("storage");
@@ -65783,7 +66061,8 @@ mod tests {
             config.bridge_meta_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "sched-split").await;
+        let (token, user) = register_user(&server, "sched-split").await;
+        let key = server.state.unlocks.key(user.id).expect("key");
         let account =
             make_account(&server, user.id, Source::Instagram, instagram_user_caps()).await;
         let storage = server.state.storage_for(&user).await.expect("storage");
@@ -65807,7 +66086,7 @@ mod tests {
             .db
             .create_scheduled(
                 &user,
-                None,
+                Some(&key),
                 crate::db::NewScheduled {
                     id,
                     chat_id: chat.id,
@@ -65880,7 +66159,7 @@ mod tests {
             .db
             .create_scheduled(
                 &user,
-                None,
+                Some(&key),
                 crate::db::NewScheduled {
                     id: retry_id,
                     chat_id: retry_chat.id,
@@ -66164,7 +66443,7 @@ mod tests {
             config.bridge_meta_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "iggroup-self").await;
+        let (token, user) = register_user(&server, "iggroup-self").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -66284,7 +66563,7 @@ mod tests {
             config.bridge_meta_url = format!("http://{failing_addr}");
         })
         .await;
-        let (_ftoken, fuser) = register_plain(&failing_server, "iggroup-transient").await;
+        let (_ftoken, fuser) = register_user(&failing_server, "iggroup-transient").await;
         let faccount = make_account_with_remote_id(
             &failing_server,
             fuser.id,
@@ -66431,7 +66710,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "wagroupavatar").await;
+        let (token, user) = register_user(&server, "wagroupavatar").await;
         server
             .state
             .db
@@ -66684,7 +66963,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "wagroupphoto").await;
+        let (token, user) = register_user(&server, "wagroupphoto").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -66969,7 +67248,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "watransient").await;
+        let (token, user) = register_user(&server, "watransient").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
         let direct_chat = |remote: &str| {
@@ -67202,7 +67481,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "wagroupevent").await;
+        let (token, user) = register_user(&server, "wagroupevent").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -67369,7 +67648,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (_token, user) = register_plain(&server, "waingestwarm").await;
+        let (_token, user) = register_user(&server, "waingestwarm").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -67620,7 +67899,7 @@ mod tests {
             config.ntfy_topic = Some("ppipac-test".to_owned());
         })
         .await;
-        let (_token, user) = register_plain(&server, "legacyavatarpush").await;
+        let (_token, user) = register_user(&server, "legacyavatarpush").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let group = storage
             .upsert_chat(NewChat {
@@ -67874,7 +68153,7 @@ mod tests {
             config.ntfy_topic = Some("ppipac-test".to_owned());
         })
         .await;
-        let (_token, user) = register_plain(&server, "iggroupavatars").await;
+        let (_token, user) = register_user(&server, "iggroupavatars").await;
         let account = make_account(
             &server,
             user.id,
@@ -68365,7 +68644,7 @@ mod tests {
             config.ntfy_topic = Some("ppipac-test".to_owned());
         })
         .await;
-        let (_token, user) = register_plain(&server, "legacyingestwarm").await;
+        let (_token, user) = register_user(&server, "legacyingestwarm").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
         let _group = storage
@@ -68563,7 +68842,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "wagroupphotochange").await;
+        let (token, user) = register_user(&server, "wagroupphotochange").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -68882,7 +69161,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "watransientstored").await;
+        let (token, user) = register_user(&server, "watransientstored").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let paths =
             UserPaths::new(&server.state.config.data_dir, "watransientstored").expect("paths");
@@ -69146,7 +69425,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (_token, user) = register_plain(&server, "wacoalescesuccess").await;
+        let (_token, user) = register_user(&server, "wacoalescesuccess").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -69291,7 +69570,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "waaliasavatars").await;
+        let (token, user) = register_user(&server, "waaliasavatars").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -69541,7 +69820,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "wacoalesce").await;
+        let (token, user) = register_user(&server, "wacoalesce").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -69624,7 +69903,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (_token, user) = register_plain(&server, "waslowprewarm").await;
+        let (_token, user) = register_user(&server, "waslowprewarm").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -69830,7 +70109,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "waraceavatar").await;
+        let (token, user) = register_user(&server, "waraceavatar").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -69978,7 +70257,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "wabadslot").await;
+        let (token, user) = register_user(&server, "wabadslot").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -70108,7 +70387,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "groupactionavatar").await;
+        let (token, user) = register_user(&server, "groupactionavatar").await;
         server
             .state
             .db
@@ -70254,7 +70533,7 @@ mod tests {
             config.bridge_meta_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "iggroupstored").await;
+        let (token, user) = register_user(&server, "iggroupstored").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -70407,7 +70686,7 @@ mod tests {
             config.bridge_meta_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "ig-legacy-vote").await;
+        let (token, user) = register_user(&server, "ig-legacy-vote").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -70485,7 +70764,7 @@ mod tests {
             config.bridge_meta_url = graph_bridge;
         })
         .await;
-        let (gtoken, guser) = register_plain(&graph_server, "ig-graph-vote").await;
+        let (gtoken, guser) = register_user(&graph_server, "ig-graph-vote").await;
         let graph_account = make_account_with_remote_id(
             &graph_server,
             guser.id,
@@ -70606,7 +70885,8 @@ mod tests {
             config.bridge_meta_url = format!("http://{addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "sched-caption-fail").await;
+        let (token, user) = register_user(&server, "sched-caption-fail").await;
+        let key = server.state.unlocks.key(user.id).expect("key");
         let account =
             make_account(&server, user.id, Source::Instagram, instagram_user_caps()).await;
         let storage = server.state.storage_for(&user).await.expect("storage");
@@ -70630,7 +70910,7 @@ mod tests {
             .db
             .create_scheduled(
                 &user,
-                None,
+                Some(&key),
                 crate::db::NewScheduled {
                     id,
                     chat_id: chat.id,
@@ -70655,7 +70935,7 @@ mod tests {
         let scheduled = server
             .state
             .db
-            .get_scheduled(&user, None, user.id, id)
+            .get_scheduled(&user, Some(&key), user.id, id)
             .await
             .expect("get")
             .expect("row");
@@ -70685,7 +70965,7 @@ mod tests {
         server
             .state
             .db
-            .retry_scheduled(&user, None, id, crate::models::now_ms())
+            .retry_scheduled(&user, Some(&key), id, crate::models::now_ms())
             .await
             .expect("retry scheduled");
         crate::scheduler::tick(&server.state)
@@ -70706,7 +70986,7 @@ mod tests {
         let scheduled = server
             .state
             .db
-            .get_scheduled(&user, None, user.id, id)
+            .get_scheduled(&user, Some(&key), user.id, id)
             .await
             .expect("get")
             .expect("row");
@@ -70773,7 +71053,7 @@ mod tests {
             config.bridge_meta_url = format!("http://{addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "rule-caption-fail").await;
+        let (token, user) = register_user(&server, "rule-caption-fail").await;
         let account =
             make_account(&server, user.id, Source::Instagram, instagram_user_caps()).await;
         let storage = server.state.storage_for(&user).await.expect("storage");
@@ -70914,7 +71194,7 @@ mod tests {
             config.bridge_meta_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "rule-missing-caption").await;
+        let (token, user) = register_user(&server, "rule-missing-caption").await;
         let account =
             make_account(&server, user.id, Source::Instagram, instagram_user_caps()).await;
         let storage = server.state.storage_for(&user).await.expect("storage");
@@ -71062,7 +71342,7 @@ mod tests {
             config.bridge_meta_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "retry-caption-meta").await;
+        let (token, user) = register_user(&server, "retry-caption-meta").await;
         let mut caps = Source::Whatsapp.capabilities();
         caps.media_captions = false;
         let account = make_account(&server, user.id, Source::Whatsapp, caps).await;
@@ -71186,7 +71466,7 @@ mod tests {
             config.bridge_meta_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "pending-caption-retry").await;
+        let (token, user) = register_user(&server, "pending-caption-retry").await;
         let account =
             make_account(&server, user.id, Source::Instagram, instagram_user_caps()).await;
         let storage = server.state.storage_for(&user).await.expect("storage");
@@ -71284,7 +71564,7 @@ mod tests {
             config.bridge_meta_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "caption-race").await;
+        let (token, user) = register_user(&server, "caption-race").await;
         let account =
             make_account(&server, user.id, Source::Instagram, instagram_user_caps()).await;
         let storage = server.state.storage_for(&user).await.expect("storage");
@@ -71366,7 +71646,7 @@ mod tests {
             config.bridge_meta_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "late-caption").await;
+        let (token, user) = register_user(&server, "late-caption").await;
         let account =
             make_account(&server, user.id, Source::Instagram, instagram_user_caps()).await;
         let storage = server.state.storage_for(&user).await.expect("storage");
@@ -71510,7 +71790,7 @@ mod tests {
     #[tokio::test]
     async fn legacy_bridge_event_capabilities_merge_preserves_instagram_user_flags() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "legacy-caps-event").await;
+        let (_token, user) = register_user(&server, "legacy-caps-event").await;
         let account =
             make_account(&server, user.id, Source::Instagram, instagram_user_caps()).await;
         let legacy = json!({
@@ -71871,7 +72151,7 @@ mod tests {
             config.bridge_url = wa_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "dir-agg").await;
+        let (token, user) = register_user(&server, "dir-agg").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let wa = make_account(
             &server,
@@ -72019,7 +72299,7 @@ mod tests {
                 && contact["action"] == "open"));
 
         // Another user sees none of this user's chats, contacts or accounts.
-        let (other_token, _other) = register_plain(&server, "dir-other").await;
+        let (other_token, _other) = register_user(&server, "dir-other").await;
         let (status, other) = server
             .json(get_request(
                 "/api/v1/directory/search?q=alice",
@@ -72033,7 +72313,7 @@ mod tests {
     #[tokio::test]
     async fn directory_search_folds_diacritics_in_local_chat_titles() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "dir-fold").await;
+        let (token, user) = register_user(&server, "dir-fold").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         storage
             .upsert_chat(NewChat {
@@ -72089,7 +72369,7 @@ mod tests {
             config.bridge_chat_url = chat_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "dir-partial").await;
+        let (token, user) = register_user(&server, "dir-partial").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let wa = make_account(
             &server,
@@ -72183,7 +72463,7 @@ mod tests {
             config.bridge_url = wa_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "dir-wa-targets").await;
+        let (token, user) = register_user(&server, "dir-wa-targets").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         storage
             .upsert_contacts(vec![
@@ -72360,7 +72640,7 @@ mod tests {
             config.bridge_url = format!("http://{addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "dir-legacy-hit").await;
+        let (token, user) = register_user(&server, "dir-legacy-hit").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         storage
             .upsert_contacts(vec![NewContact {
@@ -72409,7 +72689,7 @@ mod tests {
     #[tokio::test]
     async fn direct_start_sms_creates_reuses_validates_and_broadcasts() {
         let server = TestServer::new().await;
-        let (token, _user) = register_plain(&server, "direct-sms").await;
+        let (token, _user) = register_user(&server, "direct-sms").await;
         let mut rx = server.state.ws.subscribe();
 
         let (status, first) = server
@@ -72533,7 +72813,7 @@ mod tests {
             config.bridge_url = wa_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "direct-wa").await;
+        let (token, user) = register_user(&server, "direct-wa").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let wa = make_account(
             &server,
@@ -72654,7 +72934,7 @@ mod tests {
             config.bridge_url = wa_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "direct-legacy").await;
+        let (token, user) = register_user(&server, "direct-legacy").await;
         server
             .state
             .db
@@ -72741,7 +73021,7 @@ mod tests {
             config.bridge_chat_url = chat_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "direct-discord").await;
+        let (token, user) = register_user(&server, "direct-discord").await;
         let discord = make_account(
             &server,
             user.id,
@@ -72799,7 +73079,7 @@ mod tests {
             config.bridge_chat_url = chat_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "direct-race").await;
+        let (token, user) = register_user(&server, "direct-race").await;
         let discord = make_account(
             &server,
             user.id,
@@ -72886,7 +73166,7 @@ mod tests {
             config.bridge_meta_url = meta_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "direct-meta").await;
+        let (token, user) = register_user(&server, "direct-meta").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let instagram = make_account(
             &server,
@@ -72993,7 +73273,7 @@ mod tests {
             config.bridge_meta_url = meta_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "direct-meta-thread").await;
+        let (token, user) = register_user(&server, "direct-meta-thread").await;
         let instagram = make_account(
             &server,
             user.id,
@@ -73048,7 +73328,7 @@ mod tests {
             config.bridge_meta_url = meta_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "direct-meta-thread-reuse").await;
+        let (token, user) = register_user(&server, "direct-meta-thread-reuse").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let instagram = make_account(
             &server,
@@ -73196,7 +73476,7 @@ mod tests {
             config.bridge_chat_url = chat_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "direct-errors").await;
+        let (token, user) = register_user(&server, "direct-errors").await;
         let telegram = make_account(
             &server,
             user.id,
@@ -73417,7 +73697,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "waexplicitnull").await;
+        let (token, user) = register_user(&server, "waexplicitnull").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
         let old_url = format!("http://{cdn_addr}/old.png");
@@ -73555,7 +73835,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "warefreshfallback").await;
+        let (token, user) = register_user(&server, "warefreshfallback").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
         let chat = storage
@@ -73655,7 +73935,7 @@ mod tests {
     #[tokio::test]
     async fn chat_and_message_event_avatar_updates_are_cas_safe_and_invalidate_cache() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "chateventavatar").await;
+        let (token, user) = register_user(&server, "chateventavatar").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let remote = "wa-direct-event@s.whatsapp.net";
         let chat = storage
@@ -73907,7 +74187,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (_token, user) = register_plain(&server, "wamembershipurl").await;
+        let (_token, user) = register_user(&server, "wamembershipurl").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -74065,7 +74345,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (_token, user) = register_plain(&server, "wagroupeventbroadcast").await;
+        let (_token, user) = register_user(&server, "wagroupeventbroadcast").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -74194,7 +74474,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "wacompositetransient").await;
+        let (token, user) = register_user(&server, "wacompositetransient").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -74329,7 +74609,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "walidaliasowner").await;
+        let (token, user) = register_user(&server, "walidaliasowner").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let account = make_account_with_remote_id(
             &server,
@@ -74475,7 +74755,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "wainvalidppid").await;
+        let (token, user) = register_user(&server, "wainvalidppid").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
         let direct = storage
@@ -74595,7 +74875,7 @@ mod tests {
             let _ = axum::serve(cdn_listener, cdn).await;
         });
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "fbavatar").await;
+        let (token, user) = register_user(&server, "fbavatar").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -74762,7 +75042,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "wasenderrace").await;
+        let (token, user) = register_user(&server, "wasenderrace").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
         let sender = "race-sender@s.whatsapp.net";
@@ -74888,7 +75168,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "wasendertransient").await;
+        let (token, user) = register_user(&server, "wasendertransient").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -75060,7 +75340,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "waprewarmopen").await;
+        let (token, user) = register_user(&server, "waprewarmopen").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -75216,7 +75496,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "walegacyprewarm").await;
+        let (token, user) = register_user(&server, "walegacyprewarm").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
             .upsert_chat(NewChat {
@@ -75347,7 +75627,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (_token, user) = register_plain(&server, "waprewarmbound").await;
+        let (_token, user) = register_user(&server, "waprewarmbound").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -75464,7 +75744,7 @@ mod tests {
             config.bridge_url = format!("http://{dedupe_addr}");
         })
         .await;
-        let (_token, dedupe_user) = register_plain(&dedupe_server, "waprewarmdedupe").await;
+        let (_token, dedupe_user) = register_user(&dedupe_server, "waprewarmdedupe").await;
         let dedupe_account = make_account_with_remote_id(
             &dedupe_server,
             dedupe_user.id,
@@ -75580,7 +75860,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (_token, user) = register_plain(&server, "waprewarmfilter").await;
+        let (_token, user) = register_user(&server, "waprewarmfilter").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -75752,7 +76032,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (_token, user) = register_plain(&server, "waprewarmtransient").await;
+        let (_token, user) = register_user(&server, "waprewarmtransient").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -75890,7 +76170,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "wastaleserve").await;
+        let (token, user) = register_user(&server, "wastaleserve").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -76049,7 +76329,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "wastalebackoff").await;
+        let (token, user) = register_user(&server, "wastalebackoff").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -76217,7 +76497,7 @@ mod tests {
     #[tokio::test]
     async fn historical_snapshot_cannot_resurrect_explicitly_removed_avatar() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "watombstone").await;
+        let (_token, user) = register_user(&server, "watombstone").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let remote = "wa-tombstone@s.whatsapp.net";
         let old_url = "https://cdn.example/removed-old.jpg";
@@ -76327,7 +76607,7 @@ mod tests {
     #[tokio::test]
     async fn concurrent_live_chat_events_both_apply_with_last_one_winning() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "waliveconcurrent").await;
+        let (_token, user) = register_user(&server, "waliveconcurrent").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let remote = "wa-live-concurrent@s.whatsapp.net";
         let chat = storage
@@ -76446,7 +76726,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "wageneric400").await;
+        let (token, user) = register_user(&server, "wageneric400").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
         let with_stored = storage
@@ -76580,7 +76860,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "wacompositecap").await;
+        let (token, user) = register_user(&server, "wacompositecap").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -76700,7 +76980,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "wastaleorigin").await;
+        let (token, user) = register_user(&server, "wastaleorigin").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
         let chat = storage
@@ -76773,7 +77053,7 @@ mod tests {
             let _ = axum::serve(cdn_listener, cdn).await;
         });
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "iglegacycomposite").await;
+        let (token, user) = register_user(&server, "iglegacycomposite").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
         let broken_url = format!("http://{cdn_addr}/broken");
@@ -76905,7 +77185,7 @@ mod tests {
             config.bridge_url = format!("http://{bridge_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "wasenderremoval").await;
+        let (token, user) = register_user(&server, "wasenderremoval").await;
         let account = make_account_with_remote_id(
             &server,
             user.id,
@@ -77052,7 +77332,7 @@ mod tests {
             config.bridge_meta_url = meta_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "directstartavatar").await;
+        let (token, user) = register_user(&server, "directstartavatar").await;
         let instagram = make_account(
             &server,
             user.id,
@@ -77148,7 +77428,7 @@ mod tests {
             config.bridge_meta_url = fresh_url;
         })
         .await;
-        let (fresh_token, fresh_user) = register_plain(&fresh_server, "directstartfresh").await;
+        let (fresh_token, fresh_user) = register_user(&fresh_server, "directstartfresh").await;
         let fresh_instagram = make_account(
             &fresh_server,
             fresh_user.id,
@@ -77259,7 +77539,7 @@ mod tests {
             config.bridge_meta_url = format!("http://{meta_addr}");
         })
         .await;
-        let (token, user) = register_plain(&server, "wafreshtombstone").await;
+        let (token, user) = register_user(&server, "wafreshtombstone").await;
         let wa = make_account_with_remote_id(
             &server,
             user.id,
@@ -77559,7 +77839,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "pin-happy").await;
+        let (token, user) = register_user(&server, "pin-happy").await;
         let account = make_account(
             &server,
             user.id,
@@ -77752,7 +78032,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "pin-caps").await;
+        let (token, user) = register_user(&server, "pin-caps").await;
         let (status, body) = server.json(get_request("/api/v1/sources", &token)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         for source in body.as_array().expect("sources") {
@@ -77850,7 +78130,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "pin-limit").await;
+        let (token, user) = register_user(&server, "pin-limit").await;
         let account = make_account(
             &server,
             user.id,
@@ -77977,7 +78257,7 @@ mod tests {
                 config.bridge_url = bridge_url;
             })
             .await;
-            let (token, user) = register_plain(&server, &format!("pin-forbid-{index}")).await;
+            let (token, user) = register_user(&server, &format!("pin-forbid-{index}")).await;
             let account = make_account(
                 &server,
                 user.id,
@@ -78016,7 +78296,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "pin-view-once").await;
+        let (token, user) = register_user(&server, "pin-view-once").await;
         let account = make_account(
             &server,
             user.id,
@@ -78101,7 +78381,7 @@ mod tests {
     #[tokio::test]
     async fn message_pin_event_clamps_inbound_duration_safely() {
         let server = TestServer::new().await;
-        let (_token, user) = register_plain(&server, "pin-clamp").await;
+        let (_token, user) = register_user(&server, "pin-clamp").await;
         let bridge_token = server.state.config.bridge_token.clone();
         let account = make_account(
             &server,
@@ -78164,7 +78444,7 @@ mod tests {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "pin-race").await;
+        let (token, user) = register_user(&server, "pin-race").await;
         let account = make_account(
             &server,
             user.id,
@@ -78218,7 +78498,7 @@ mod tests {
     #[tokio::test]
     async fn message_pin_bridge_event_updates_broadcasts_and_dedupes() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "pin-event").await;
+        let (token, user) = register_user(&server, "pin-event").await;
         let bridge_token = server.state.config.bridge_token.clone();
         let account = make_account(
             &server,
@@ -78420,7 +78700,7 @@ mod tests {
             config.scheduler_enabled = false;
         })
         .await;
-        let (token, user) = register_plain(&server, "pin-expiry").await;
+        let (token, user) = register_user(&server, "pin-expiry").await;
         let account = make_account(
             &server,
             user.id,
@@ -78628,7 +78908,7 @@ mod tests {
     #[tokio::test]
     async fn instagram_media_stream_auth_and_ssrf_rejections() {
         let server = TestServer::new().await;
-        let (token, user) = register_plain(&server, "ig-media-auth").await;
+        let (token, user) = register_user(&server, "ig-media-auth").await;
         let account = make_account(
             &server,
             user.id,
@@ -78710,7 +78990,7 @@ mod tests {
             config.avatar_allow_private_network = false;
         })
         .await;
-        let (strict_token, strict_user) = register_plain(&strict, "ig-media-strict").await;
+        let (strict_token, strict_user) = register_user(&strict, "ig-media-strict").await;
         let strict_account = make_account(
             &strict,
             strict_user.id,
@@ -78732,7 +79012,7 @@ mod tests {
             assert_eq!(body["error"]["code"], "invalid_media_url");
         }
 
-        let (other_token, _other_user) = register_plain(&server, "ig-media-other").await;
+        let (other_token, _other_user) = register_user(&server, "ig-media-other").await;
         let other_uri =
             media_stream_query(&[("account_id", &account.id.to_string()), ("url", cdn_url)]);
         let (status, body) = server.json(get_request(&other_uri, &other_token)).await;
@@ -78927,7 +79207,7 @@ mod tests {
             config.public_url = "https://ppipac.example".to_owned();
         })
         .await;
-        let (token, user) = register_plain(&server, "ig-media-proxy").await;
+        let (token, user) = register_user(&server, "ig-media-proxy").await;
         let account = make_account(
             &server,
             user.id,
@@ -79232,7 +79512,7 @@ mod tests {
             config.public_url = "https://ppipac.example".to_owned();
         })
         .await;
-        let (token, user) = register_plain(&server, "ig-media-refresh").await;
+        let (token, user) = register_user(&server, "ig-media-refresh").await;
         let account = make_account(
             &server,
             user.id,

@@ -104,25 +104,6 @@ impl TestServer {
         let user: User = serde_json::from_value(body["user"].clone()).expect("user");
         (token, user, key)
     }
-
-    async fn register_plain(&self, username: &str) -> (String, User) {
-        let (status, body) = self
-            .json(json_request(
-                Method::POST,
-                "/api/v1/auth/register",
-                &json!({
-                    "username": username,
-                    "password": "correct horse battery",
-                    "storage_mode": "plain",
-                }),
-                None,
-            ))
-            .await;
-        assert_eq!(status, StatusCode::CREATED, "{body}");
-        let token = body["token"].as_str().expect("token").to_owned();
-        let user: User = serde_json::from_value(body["user"].clone()).expect("user");
-        (token, user)
-    }
 }
 
 fn json_request(method: Method, uri: &str, body: &Value, token: Option<&str>) -> Request<Body> {
@@ -881,13 +862,14 @@ async fn archive_roundtrip_contains_vault_db_creds_and_excludes_media_avatars() 
 }
 
 /* ------------------------------------------------------------------------- */
-/* Plain/unconfigured/auth tests                                             */
+/* Unconfigured/auth tests                                                   */
 /* ------------------------------------------------------------------------- */
 
 #[tokio::test]
-async fn plain_mode_and_unconfigured_endpoints_fail_closed() {
+async fn unconfigured_endpoints_fail_closed_for_encrypted_accounts() {
     let server = TestServer::new().await;
-    let (plain_token, _) = server.register_plain("plainuser").await;
+    let (token, user, key) = server.register_encrypted("plainuser").await;
+    server.state.unlocks.unlock(user.id, key);
     for (method, path, body) in [
         (Method::GET, "/api/v1/backup/drive/status", None),
         (
@@ -896,7 +878,6 @@ async fn plain_mode_and_unconfigured_endpoints_fail_closed() {
             Some(json!({})),
         ),
         (Method::POST, "/api/v1/backup/drive/run", None),
-        (Method::POST, "/api/v1/backup/drive/disconnect", None),
         (Method::GET, "/api/v1/backup/drive/backups", None),
         (
             Method::PATCH,
@@ -905,13 +886,18 @@ async fn plain_mode_and_unconfigured_endpoints_fail_closed() {
         ),
     ] {
         let request = match body {
-            Some(body) => json_request(method, path, &body, Some(&plain_token)),
-            None if method == Method::GET => get_request(path, &plain_token),
-            None => post_empty(path, &plain_token),
+            Some(body) => json_request(method, path, &body, Some(&token)),
+            None if method == Method::GET => get_request(path, &token),
+            None => post_empty(path, &token),
         };
         let (status, response) = server.json(request).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {response}");
-        assert_eq!(response["error"]["code"], "plain_mode_unsupported");
+        assert!(
+            matches!(status, StatusCode::OK | StatusCode::SERVICE_UNAVAILABLE),
+            "{path}: {status} {response}"
+        );
+        if status == StatusCode::SERVICE_UNAVAILABLE {
+            assert_eq!(response["error"]["code"], "drive_not_configured", "{path}");
+        }
     }
 
     let (token, _user, _key) = server.register_encrypted("unconfigured").await;
@@ -2014,7 +2000,6 @@ async fn legacy_backups_status_only_lists_own_exact_snapshots_with_sizes() {
     assert_eq!(body["drive_configured"], false);
     assert_eq!(body["drive_connected"], false);
     assert_eq!(body["can_move"], false);
-    assert_eq!(body["plain_mode"], false);
     assert_eq!(body["vault_locked"], true);
     let files = body["files"].as_array().expect("files");
     assert_eq!(files.len(), 2, "{body}");
@@ -2036,18 +2021,6 @@ async fn legacy_backups_status_only_lists_own_exact_snapshots_with_sizes() {
     assert_eq!(bob_body["total_bytes"], 8);
     assert_eq!(bob_body["files"].as_array().expect("files").len(), 1);
     assert_eq!(bob_body["files"][0]["name"], "messages.db.bak-99");
-
-    // Plain mode reports the reason but still lets the user manage/delete.
-    let (plain_token, plain) = server.register_plain("plainuser").await;
-    seed_legacy_snapshots(&server, &plain, &[("messages.db.bak-5", b"plain")]);
-    let (status, plain_body) = server
-        .json(get_request("/api/v1/backup/server/status", &plain_token))
-        .await;
-    assert_eq!(status, StatusCode::OK, "{plain_body}");
-    assert_eq!(plain_body["pending"], true);
-    assert_eq!(plain_body["plain_mode"], true);
-    assert_eq!(plain_body["vault_locked"], false);
-    assert_eq!(plain_body["can_move"], false);
 
     // All three legacy management endpoints require authentication.
     for (method, path) in [
@@ -2147,16 +2120,6 @@ async fn legacy_backup_delete_requires_confirm_is_owned_and_idempotent() {
 
 #[tokio::test]
 async fn legacy_move_refusal_states() {
-    // Plain mode is refused with 409 even on an unconfigured server.
-    let plain_server = TestServer::new().await;
-    let (plain_token, plain) = plain_server.register_plain("plainuser").await;
-    seed_legacy_snapshots(&plain_server, &plain, &[("messages.db.bak-1", b"plain")]);
-    let (status, body) = plain_server
-        .json(post_empty("/api/v1/backup/server/move", &plain_token))
-        .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body["error"]["code"], "plain_mode_unsupported");
-
     // Drive not configured.
     let unconfigured = TestServer::new().await;
     let (token, user, key) = unconfigured.register_encrypted("unconfigured").await;
@@ -2255,7 +2218,6 @@ async fn legacy_move_uploads_verifies_and_only_then_deletes() {
     assert_eq!(body["drive_configured"], true);
     assert_eq!(body["drive_connected"], true);
     assert_eq!(body["vault_locked"], false);
-    assert_eq!(body["plain_mode"], false);
     assert_eq!(body["can_move"], true);
 
     let (status, body) = server

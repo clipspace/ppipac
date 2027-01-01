@@ -143,6 +143,7 @@ impl Database {
         }
         self.ensure_user_role_column().await?;
         self.ensure_user_display_name_column().await?;
+        self.ensure_user_storage_encrypted().await?;
         self.ensure_bridge_account_error_code_column().await?;
         self.ensure_bridge_account_credentials_version_column()
             .await?;
@@ -218,6 +219,80 @@ impl Database {
                 .execute(&self.pool)
                 .await?;
         }
+        Ok(())
+    }
+
+    /// Migrate the legacy `users.storage_mode` schema to encrypted-only.
+    ///
+    /// Old rows with `storage_mode = 'plain'` are flagged `legacy_plain = 1`
+    /// and stored as `encrypted` so the new CHECK constraint holds. The
+    /// assistant (`clippal`) is converted from the flagged data during
+    /// startup before it can serve requests; any other legacy plain account is
+    /// blocked at login with `plain_migration_required` until migrated.
+    async fn ensure_user_storage_encrypted(&self) -> Result<(), sqlx::Error> {
+        let present: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('users') WHERE name = 'legacy_plain'",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        if present == 0 {
+            sqlx::query("ALTER TABLE users ADD COLUMN legacy_plain INTEGER NOT NULL DEFAULT 0")
+                .execute(&self.pool)
+                .await?;
+        }
+        let schema: Option<String> = sqlx::query_scalar(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        let plain_rows: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE storage_mode != 'encrypted'")
+                .fetch_one(&self.pool)
+                .await?;
+        let has_encrypted_check = schema
+            .as_deref()
+            .is_some_and(|sql| sql.contains("storage_mode = 'encrypted'"));
+        let needs_rebuild = !has_encrypted_check || plain_rows > 0;
+        if !needs_rebuild {
+            return Ok(());
+        }
+        let mut conn = self.pool.acquire().await?;
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query("DROP TABLE IF EXISTS users_encrypted")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            "CREATE TABLE users_encrypted (
+                id TEXT PRIMARY KEY,
+                username TEXT NOT NULL UNIQUE,
+                display_name TEXT,
+                password_hash TEXT NOT NULL,
+                storage_mode TEXT NOT NULL CHECK(storage_mode = 'encrypted'),
+                legacy_plain INTEGER NOT NULL DEFAULT 0,
+                role TEXT NOT NULL DEFAULT 'user',
+                created_at INTEGER NOT NULL
+            )",
+        )
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(
+            "INSERT INTO users_encrypted \
+             (id, username, display_name, password_hash, storage_mode, legacy_plain, role, created_at) \
+             SELECT id, username, display_name, password_hash, 'encrypted', \
+                    CASE WHEN storage_mode = 'plain' OR legacy_plain = 1 THEN 1 ELSE 0 END, \
+                    role, created_at FROM users",
+        )
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query("DROP TABLE users").execute(&mut *conn).await?;
+        sqlx::query("ALTER TABLE users_encrypted RENAME TO users")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&mut *conn)
+            .await?;
         Ok(())
     }
 
@@ -457,11 +532,11 @@ impl Database {
         &self,
         username: &str,
         password_hash: &str,
-        storage_mode: StorageMode,
         role: UserRole,
         created_at: i64,
     ) -> Result<User, AppError> {
         let id = Uuid::new_v4();
+        let storage_mode = StorageMode::Encrypted;
         let result = sqlx::query(
             "INSERT INTO users (id, username, password_hash, storage_mode, role, created_at) \
              VALUES (?, ?, ?, ?, ?, ?)",
@@ -969,6 +1044,116 @@ impl Database {
         let user = user_from_row(&row)?;
         let password_hash: String = row.try_get("password_hash")?;
         Ok(Some((user, password_hash)))
+    }
+
+    /// True when this row is a pre-encryption plain account awaiting migration.
+    pub async fn is_legacy_plain(&self, id: Uuid) -> Result<bool, AppError> {
+        let flag: Option<i64> = sqlx::query_scalar("SELECT legacy_plain FROM users WHERE id = ?")
+            .bind(id.to_string())
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(flag.unwrap_or(0) != 0)
+    }
+
+    /// Mark a legacy plain account migrated; its storage/vault are encrypted.
+    pub async fn clear_legacy_plain(&self, id: Uuid) -> Result<(), AppError> {
+        sqlx::query("UPDATE users SET storage_mode = 'encrypted', legacy_plain = 0 WHERE id = ?")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Test/migration helper: create a legacy plain row (the old fixture shape)
+    /// after the encrypted-only schema is in place.
+    #[cfg(test)]
+    pub async fn insert_legacy_plain_user(
+        &self,
+        username: &str,
+        password_hash: &str,
+        role: UserRole,
+        created_at: i64,
+    ) -> Result<User, AppError> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, storage_mode, legacy_plain, role, created_at) \
+             VALUES (?, ?, ?, 'encrypted', 1, ?, ?)",
+        )
+        .bind(id.to_string())
+        .bind(username)
+        .bind(password_hash)
+        .bind(role.as_str())
+        .bind(created_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(User {
+            id,
+            username: username.to_owned(),
+            display_name: None,
+            storage_mode: StorageMode::Encrypted,
+            role,
+            created_at: from_ms(created_at),
+        })
+    }
+
+    /// Encrypt any legacy plaintext scheduled/reminder fields owned by one
+    /// account in `server.db`. Idempotent; used by the plain-to-encrypted
+    /// migration before the account is unlocked/opened.
+    pub async fn migrate_legacy_plain_fields(
+        &self,
+        user_id: Uuid,
+        username: &str,
+        key: &UserKey,
+    ) -> Result<(u64, u64), AppError> {
+        let mut tx = self.pool.begin().await?;
+        let scheduled: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT id, text_enc FROM scheduled_messages \
+             WHERE user_id = ? AND text_is_enc = 0 AND text_enc IS NOT NULL",
+        )
+        .bind(user_id.to_string())
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut scheduled_changed = 0_u64;
+        for (id, value) in scheduled {
+            let Some(value) = value else { continue };
+            let aad = crypto::aad(username, "scheduled.text", &id);
+            let sealed = crypto::encrypt_field(key, &aad, &value);
+            scheduled_changed += sqlx::query(
+                "UPDATE scheduled_messages SET text_enc = ?, text_is_enc = 1 \
+                 WHERE id = ? AND user_id = ? AND text_is_enc = 0",
+            )
+            .bind(&sealed)
+            .bind(&id)
+            .bind(user_id.to_string())
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        }
+        let reminders: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT id, note_enc FROM reminders \
+             WHERE user_id = ? AND note_is_enc = 0 AND note_enc IS NOT NULL",
+        )
+        .bind(user_id.to_string())
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut reminders_changed = 0_u64;
+        for (id, value) in reminders {
+            let Some(value) = value else { continue };
+            let aad = crypto::aad(username, "reminder.note", &id);
+            let sealed = crypto::encrypt_field(key, &aad, &value);
+            reminders_changed += sqlx::query(
+                "UPDATE reminders SET note_enc = ?, note_is_enc = 1 \
+                 WHERE id = ? AND user_id = ? AND note_is_enc = 0",
+            )
+            .bind(&sealed)
+            .bind(&id)
+            .bind(user_id.to_string())
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        }
+        tx.commit().await?;
+        Ok((scheduled_changed, reminders_changed))
     }
 
     pub async fn delete_user(&self, id: Uuid) -> Result<(), AppError> {
@@ -2924,14 +3109,9 @@ fn encrypt_scheduled_field(
     let Some(value) = value else {
         return Ok((None, 0));
     };
-    match user.storage_mode {
-        StorageMode::Plain => Ok((Some(value.to_owned()), 0)),
-        StorageMode::Encrypted => {
-            let key = key.ok_or_else(|| AppError::locked("vault is locked; unlock to continue"))?;
-            let aad = crypto::aad(&user.username, field, &id.to_string());
-            Ok((Some(crypto::encrypt_field(key, &aad, value)), 1))
-        }
-    }
+    let key = key.ok_or_else(|| AppError::locked("vault is locked; unlock to continue"))?;
+    let aad = crypto::aad(&user.username, field, &id.to_string());
+    Ok((Some(crypto::encrypt_field(key, &aad, value)), 1))
 }
 
 fn decrypt_scheduled_field(
@@ -2946,7 +3126,9 @@ fn decrypt_scheduled_field(
         return Ok(None);
     };
     if encrypted == 0 {
-        return Ok(Some(value.to_owned()));
+        return Err(AppError::internal(format_args!(
+            "refusing unencrypted {field} row; migrate legacy plain storage first"
+        )));
     }
     let key = key.ok_or_else(|| AppError::locked("vault is locked; unlock to continue"))?;
     let aad = crypto::aad(&user.username, field, &id.to_string());
@@ -3106,7 +3288,8 @@ const SERVER_SCHEMA: &[&str] = &[
         username TEXT NOT NULL UNIQUE,
         display_name TEXT,
         password_hash TEXT NOT NULL,
-        storage_mode TEXT NOT NULL CHECK(storage_mode IN ('encrypted','plain')),
+        storage_mode TEXT NOT NULL CHECK(storage_mode = 'encrypted'),
+        legacy_plain INTEGER NOT NULL DEFAULT 0,
         role TEXT NOT NULL DEFAULT 'user',
         created_at INTEGER NOT NULL
     )",
@@ -3449,13 +3632,14 @@ mod tests {
     async fn transient_scheduled_errors_are_requeued_then_failed() {
         let (_dir, db) = database().await;
         let user = db
-            .create_user("queue", "phc-hash", StorageMode::Plain, UserRole::Owner, 1)
+            .create_user("queue", "phc-hash", UserRole::Owner, 1)
             .await
             .expect("create");
+        let key = UserKey::generate();
         let id = Uuid::new_v4();
         db.create_scheduled(
             &user,
-            None,
+            Some(&key),
             NewScheduled {
                 id,
                 chat_id: Uuid::new_v4(),
@@ -3501,13 +3685,7 @@ mod tests {
     async fn bridge_account_capability_backfill_keeps_explicit_false_and_source_defaults() {
         let (_dir, db) = database().await;
         let user = db
-            .create_user(
-                "legacy-caps",
-                "phc-hash",
-                StorageMode::Plain,
-                UserRole::Owner,
-                1,
-            )
+            .create_user("legacy-caps", "phc-hash", UserRole::Owner, 1)
             .await
             .expect("user");
         let whatsapp = db
@@ -3572,13 +3750,7 @@ mod tests {
     async fn stored_instagram_user_accounts_get_user_session_defaults_not_graph_matrix() {
         let (_dir, db) = database().await;
         let user = db
-            .create_user(
-                "ig-caps",
-                "phc-hash",
-                StorageMode::Plain,
-                UserRole::Owner,
-                1,
-            )
+            .create_user("ig-caps", "phc-hash", UserRole::Owner, 1)
             .await
             .expect("user");
         let make = |source: Source, display: &'static str| {
@@ -3668,13 +3840,7 @@ mod tests {
     async fn creates_and_finds_users() {
         let (_dir, db) = database().await;
         let user = db
-            .create_user(
-                "alice",
-                "phc-hash",
-                StorageMode::Encrypted,
-                UserRole::Owner,
-                1_700_000_000_000,
-            )
+            .create_user("alice", "phc-hash", UserRole::Owner, 1_700_000_000_000)
             .await
             .expect("create");
         assert_eq!(user.username, "alice");
@@ -3703,9 +3869,7 @@ mod tests {
         assert_eq!(credentials.id, user.id);
         assert_eq!(hash, "phc-hash");
 
-        let duplicate = db
-            .create_user("alice", "other", StorageMode::Plain, UserRole::User, 1)
-            .await;
+        let duplicate = db.create_user("alice", "other", UserRole::User, 1).await;
         assert_eq!(duplicate.expect_err("duplicate").code(), "conflict");
     }
 
@@ -3713,7 +3877,7 @@ mod tests {
     async fn sessions_join_users_and_can_be_deleted() {
         let (_dir, db) = database().await;
         let user = db
-            .create_user("alice", "hash", StorageMode::Plain, UserRole::User, 10)
+            .create_user("alice", "hash", UserRole::User, 10)
             .await
             .expect("user");
         let token_hash = [7_u8; 32];
@@ -3744,7 +3908,7 @@ mod tests {
     async fn bridge_events_are_idempotent_and_prunable() {
         let (_dir, db) = database().await;
         let user = db
-            .create_user("alice", "hash", StorageMode::Plain, UserRole::User, 10)
+            .create_user("alice", "hash", UserRole::User, 10)
             .await
             .expect("user");
 
@@ -3816,11 +3980,11 @@ mod tests {
     async fn roles_and_user_counts_roundtrip() {
         let (_dir, db) = database().await;
         let first = db
-            .create_user("alice", "hash", StorageMode::Plain, UserRole::Owner, 1)
+            .create_user("alice", "hash", UserRole::Owner, 1)
             .await
             .expect("first");
         let second = db
-            .create_user("bob", "hash", StorageMode::Plain, UserRole::User, 2)
+            .create_user("bob", "hash", UserRole::User, 2)
             .await
             .expect("second");
         assert_eq!(db.count_users().await.expect("count"), 2);
@@ -3891,6 +4055,22 @@ mod tests {
             .expect("user");
         assert_eq!(oldest.role, UserRole::Owner);
         assert_eq!(newer.role, UserRole::User);
+        assert_eq!(oldest.storage_mode, StorageMode::Encrypted);
+        assert!(db.is_legacy_plain(oldest.id).await.expect("legacy flag"));
+        let schema: String = sqlx::query_scalar(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'",
+        )
+        .fetch_one(db.pool())
+        .await
+        .expect("schema");
+        assert!(schema.contains("storage_mode = 'encrypted'"), "{schema}");
+        assert!(!schema.contains("'plain'"), "{schema}");
+        // The rebuilt table still satisfies the sessions foreign key.
+        sqlx::query("INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_seen_at) VALUES (X'01', ?, 1, 2, 1)")
+            .bind(oldest.id.to_string())
+            .execute(db.pool())
+            .await
+            .expect("session fk");
 
         let instance = db.get_instance().await.expect("instance");
         assert!(instance.setup_complete);
@@ -3905,7 +4085,7 @@ mod tests {
         let path = dir.path().join("server.db");
         let db = Database::connect_path(&path).await.expect("create");
         let user = db
-            .create_user("alice", "hash", StorageMode::Plain, UserRole::Owner, 10)
+            .create_user("alice", "hash", UserRole::Owner, 10)
             .await
             .expect("user");
         sqlx::query("ALTER TABLE users DROP COLUMN display_name")
@@ -3947,7 +4127,7 @@ mod tests {
     async fn whatsapp_status_upserts() {
         let (_dir, db) = database().await;
         let user = db
-            .create_user("alice", "hash", StorageMode::Plain, UserRole::User, 10)
+            .create_user("alice", "hash", UserRole::User, 10)
             .await
             .expect("user");
 
@@ -4013,7 +4193,7 @@ mod tests {
     async fn whatsapp_pairing_persists_and_restores() {
         let (_dir, db) = database().await;
         let user = db
-            .create_user("pairdb", "hash", StorageMode::Plain, UserRole::User, 10)
+            .create_user("pairdb", "hash", UserRole::User, 10)
             .await
             .expect("user");
         assert!(db

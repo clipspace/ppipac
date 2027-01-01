@@ -12,7 +12,7 @@ use crate::config::Config;
 use crate::db::Database;
 use crate::engine::{OwnedServices, RuleEngine};
 use crate::error::AppError;
-use crate::models::{DeliveryStatus, InstanceSettings, Source, StorageMode, User};
+use crate::models::{DeliveryStatus, InstanceSettings, Source, User};
 use crate::search::SearchIndexRegistry;
 use crate::storage::{StorageManager, UserStorage};
 use crate::ws::WsHub;
@@ -399,8 +399,7 @@ impl AppState {
             stt,
         };
         state.spawn_unlock_listener();
-        state.spawn_plain_name_catch_up().await?;
-        state.spawn_plain_poll_heal().await?;
+        crate::assistant::bootstrap(&state).await?;
         if scheduler_enabled {
             crate::scheduler::spawn(&state);
         }
@@ -648,39 +647,39 @@ impl AppState {
         }
     }
 
-    /// A plain vault never unlocks, so a rename it missed (the server stopped
-    /// midway) is caught up on at startup.
-    async fn spawn_plain_name_catch_up(&self) -> Result<(), AppError> {
-        let mut users = self.db.list_users().await?;
-        users.retain(|user| user.storage_mode == StorageMode::Plain);
-        if users.is_empty() {
-            return Ok(());
-        }
-        let app = self.detached();
-        tokio::spawn(async move {
-            for user in users {
-                crate::local::refresh_names(&app, &user).await;
-            }
-        });
-        Ok(())
-    }
-
-    /// Repair stale native poll state (old WhatsApp polls falsely closed or
-    /// expired) at startup for plain vaults; encrypted vaults heal on unlock.
-    async fn spawn_plain_poll_heal(&self) -> Result<(), AppError> {
-        let mut users = self.db.list_users().await?;
-        users.retain(|user| user.storage_mode == StorageMode::Plain);
-        if users.is_empty() {
-            return Ok(());
-        }
-        let app = self.detached();
-        tokio::spawn(async move {
-            for user in users {
-                if let Ok(storage) = app.storage_for(&user).await {
-                    crate::api::heal_stale_polls(&app, user.id, &storage).await;
-                }
-            }
-        });
+    /// Migrate a legacy plain account's encrypted-at-rest data with `key`.
+    /// Idempotent; used by the assistant startup migration and the generic
+    /// legacy-account migration endpoint.
+    pub async fn migrate_legacy_plaintext_storage(
+        &self,
+        user: &User,
+        key: &crate::crypto::UserKey,
+    ) -> Result<(), AppError> {
+        let accounts = self.db.list_bridge_accounts(user.id).await?;
+        let sources: HashMap<uuid::Uuid, Source> = accounts
+            .into_iter()
+            .map(|account| (account.id, account.source))
+            .collect();
+        let (rows, files) = crate::storage::migrate_legacy_plaintext_storage(
+            &self.config.data_dir,
+            &user.username,
+            user.id,
+            key,
+            &sources,
+        )
+        .await?;
+        let (scheduled, reminders) = self
+            .db
+            .migrate_legacy_plain_fields(user.id, &user.username, key)
+            .await?;
+        tracing::info!(
+            user = %user.username,
+            rows,
+            files,
+            scheduled,
+            reminders,
+            "migrated legacy plain storage to encrypted"
+        );
         Ok(())
     }
 
@@ -779,14 +778,10 @@ impl AppState {
                             let Ok(Some(user)) = db.find_user_by_id(user_id).await else {
                                 return;
                             };
-                            let key = match user.storage_mode {
-                                StorageMode::Plain => None,
-                                StorageMode::Encrypted => match unlocks.key(user_id) {
-                                    Some(key) => Some(key),
-                                    None => return,
-                                },
+                            let Some(key) = unlocks.key(user_id) else {
+                                return;
                             };
-                            match storage.open(&user, key).await {
+                            match storage.open(&user, Some(key)).await {
                                 Ok(storage) => search.prefetch(user_id, storage).await,
                                 Err(error) => tracing::debug!(
                                     %user_id,
@@ -813,18 +808,13 @@ impl AppState {
         });
     }
 
-    /// Open a user's storage, requiring the in-memory DEK for encrypted users.
+    /// Open a user's storage, requiring the in-memory DEK.
     pub async fn storage_for(&self, user: &User) -> Result<Arc<UserStorage>, AppError> {
-        match user.storage_mode {
-            StorageMode::Plain => self.storage.open_plain(user).await,
-            StorageMode::Encrypted => {
-                let key = self
-                    .unlocks
-                    .key(user.id)
-                    .ok_or_else(|| AppError::locked("vault is locked; unlock to continue"))?;
-                self.storage.open(user, Some(key)).await
-            }
-        }
+        let key = self
+            .unlocks
+            .key(user.id)
+            .ok_or_else(|| AppError::locked("vault is locked; unlock to continue"))?;
+        self.storage.open(user, Some(key)).await
     }
 
     pub async fn shutdown(&self) {

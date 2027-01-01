@@ -14,8 +14,9 @@
 //! UUIDs. Nothing here accepts a caller-supplied path fragment unchecked.
 //!
 //! Encrypted fields are stored as base64 XChaCha20-Poly1305 ciphertext with a
-//! companion `*_enc` flag. Plain mode stores the same columns as text with the
-//! flag set to 0. Media files use the `PPIPAC1` container from [`crate::crypto`].
+//! companion `*_enc` flag. Plain storage mode has been removed; legacy rows
+//! with flag 0 are migrated on open and never intentionally written. Media
+//! files use the `PPIPAC1` container from [`crate::crypto`].
 
 #![allow(dead_code)]
 
@@ -815,6 +816,235 @@ pub fn write_vault(paths: &UserPaths, vault: &Vault) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Encrypt every legacy plaintext `*_enc = 0` column row in one user's
+/// `messages.db`. Idempotent: rows already flagged 1 are untouched.
+pub(crate) async fn encrypt_legacy_plaintext_rows(
+    pool: &SqlitePool,
+    username: &str,
+    key: &UserKey,
+) -> Result<usize, AppError> {
+    let specs: &[(&str, &str, &str, &str)] = &[
+        ("messages", "text", "text_enc", "message.text"),
+        ("messages", "mentions", "mentions_enc", "message.mentions"),
+        (
+            "messages",
+            "raw_metadata",
+            "raw_metadata_enc",
+            "message.raw_metadata",
+        ),
+        ("messages", "poll_json", "poll_enc", "message.poll"),
+        (
+            "media",
+            "transcription",
+            "transcription_enc",
+            "media.transcription",
+        ),
+        ("rules", "conditions", "conditions_enc", "rule.conditions"),
+        ("rules", "actions", "actions_enc", "rule.actions"),
+        ("sms_commands", "body", "body_enc", "sms_command.body"),
+    ];
+    let mut changed = 0usize;
+    for (table, value_col, flag_col, field) in specs {
+        let sql = format!(
+            "SELECT id, {value_col} FROM {table} WHERE {value_col} IS NOT NULL AND {flag_col} = 0"
+        );
+        let rows = sqlx::query(&sql).fetch_all(pool).await?;
+        for row in rows {
+            let id: String = row.try_get("id")?;
+            let Some(value): Option<String> = row.try_get(value_col)? else {
+                continue;
+            };
+            let aad = crypto::aad(username, field, &id);
+            let sealed = crypto::encrypt_field(key, &aad, &value);
+            let update = format!(
+                "UPDATE {table} SET {value_col} = ?, {flag_col} = 1 \
+                 WHERE id = ? AND {flag_col} = 0 AND {value_col} = ?"
+            );
+            let result = sqlx::query(&update)
+                .bind(&sealed)
+                .bind(&id)
+                .bind(&value)
+                .execute(pool)
+                .await?;
+            changed += usize::try_from(result.rows_affected()).unwrap_or(0);
+        }
+    }
+    Ok(changed)
+}
+
+fn file_starts_with_media_magic(path: &Path) -> std::io::Result<bool> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path)?;
+    let mut head = [0_u8; 7];
+    let mut read = 0usize;
+    while read < head.len() {
+        let count = file.read(&mut head[read..])?;
+        if count == 0 {
+            break;
+        }
+        read += count;
+    }
+    Ok(read == head.len() && &head == crypto::MEDIA_MAGIC)
+}
+
+fn encrypt_legacy_media_file(
+    path: &Path,
+    field: &str,
+    record: &str,
+    username: &str,
+    key: &UserKey,
+) -> Result<bool, AppError> {
+    if file_starts_with_media_magic(path)? {
+        return Ok(false);
+    }
+    let bytes = std::fs::read(path)?;
+    let aad = crypto::aad(username, field, record);
+    let stored = crypto::encrypt_file(key, &aad, &bytes);
+    atomic_write_private(path, &stored)?;
+    Ok(true)
+}
+
+fn media_file_parts(name: &str) -> Option<(&'static str, String)> {
+    if let Some(stem) = name.strip_suffix(".thumb") {
+        if Uuid::parse_str(stem).is_ok() {
+            return Some(("media.thumbnail", stem.to_owned()));
+        }
+    }
+    if let Some((stem, width)) = name.split_once(".thumb.w") {
+        if Uuid::parse_str(stem).is_ok()
+            && !width.is_empty()
+            && width.chars().all(|c| c.is_ascii_digit())
+        {
+            return Some(("media.thumbnail", format!("{stem}.w{width}")));
+        }
+    }
+    if Uuid::parse_str(name).is_ok() {
+        return Some(("media", name.to_owned()));
+    }
+    None
+}
+
+/// Encrypt all raw media/thumbnail files for a user. Idempotent.
+fn encrypt_legacy_media_files(
+    paths: &UserPaths,
+    username: &str,
+    key: &UserKey,
+) -> Result<u64, AppError> {
+    let mut changed = 0_u64;
+    let entries = match std::fs::read_dir(paths.media_dir()) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some((field, record)) = media_file_parts(name) else {
+            continue;
+        };
+        if encrypt_legacy_media_file(&entry.path(), field, &record, username, key)? {
+            changed += 1;
+        }
+    }
+    Ok(changed)
+}
+
+/// Encrypt raw WhatsApp and bridge-account credential files for a user.
+/// Account sources are required to reconstruct each file's AAD.
+fn encrypt_legacy_credential_files(
+    paths: &UserPaths,
+    username: &str,
+    user_id: Uuid,
+    key: &UserKey,
+    account_sources: &HashMap<Uuid, Source>,
+) -> Result<u64, AppError> {
+    let mut changed = 0_u64;
+    let whatsapp = paths.whatsapp_creds();
+    if whatsapp.exists() {
+        let bytes = std::fs::read(&whatsapp)?;
+        if !bytes.starts_with(crypto::MEDIA_MAGIC) {
+            let aad = crypto::aad(username, "whatsapp.creds", &user_id.to_string());
+            let stored = crypto::encrypt_file(key, &aad, &bytes);
+            atomic_write_private(&whatsapp, &stored)?;
+            changed += 1;
+        }
+    }
+    let accounts = paths.accounts_dir();
+    let entries = match std::fs::read_dir(&accounts) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(changed),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Ok(account_id) = Uuid::parse_str(&name) else {
+            continue;
+        };
+        let path = paths.account_credentials(&account_id);
+        if !path.exists() {
+            continue;
+        }
+        let bytes = std::fs::read(&path)?;
+        if bytes.starts_with(crypto::MEDIA_MAGIC) {
+            continue;
+        }
+        let Some(source) = account_sources.get(&account_id) else {
+            return Err(AppError::internal(format_args!(
+                "cannot migrate credentials for account {account_id}: source is unknown"
+            )));
+        };
+        let aad = crypto::aad(
+            username,
+            &format!("account.credentials.{}", source.as_str()),
+            &account_id.to_string(),
+        );
+        let stored = crypto::encrypt_file(key, &aad, &bytes);
+        atomic_write_private(&path, &stored)?;
+        changed += 1;
+    }
+    Ok(changed)
+}
+
+/// One-time/idempotent migration of a legacy plain user's on-disk data to a
+/// caller-held DEK: encrypts all plaintext `messages.db` fields, raw media and
+/// thumbnails, and credential files. Does not write the vault.
+pub async fn migrate_legacy_plaintext_storage(
+    data_dir: &Path,
+    username: &str,
+    user_id: Uuid,
+    key: &UserKey,
+    account_sources: &HashMap<Uuid, Source>,
+) -> Result<(usize, u64), AppError> {
+    let paths = UserPaths::new(data_dir, username)
+        .map_err(|error| AppError::internal(format_args!("invalid username: {error}")))?;
+    paths.ensure()?;
+    let mut rows = 0usize;
+    if paths.messages_db().exists() {
+        let pool = open_messages_pool(&paths.messages_db()).await?;
+        rows = encrypt_legacy_plaintext_rows(&pool, username, key).await?;
+        sqlx::query(
+            "INSERT INTO settings (key, value) VALUES ('encryption_migrated_v1', '1') \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .execute(&pool)
+        .await?;
+        pool.close().await;
+    }
+    let mut files = encrypt_legacy_media_files(&paths, username, key)?;
+    files += encrypt_legacy_credential_files(&paths, username, user_id, key, account_sources)?;
+    Ok((rows, files))
+}
+
 #[cfg(unix)]
 fn set_dir_permissions(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -1144,16 +1374,17 @@ impl StorageManager {
 
     /// Open a user's storage, reusing a cached handle when possible.
     ///
-    /// Encrypted users require an unlocked [`UserKey`]; without one this fails
-    /// with `423 Locked` even if a stale handle is cached.
+    /// Every account is encrypted and requires an unlocked [`UserKey`];
+    /// without one this fails with `423 Locked` even if a stale handle is
+    /// cached.
     pub async fn open(
         &self,
         user: &User,
         key: Option<UserKey>,
     ) -> Result<Arc<UserStorage>, AppError> {
-        if user.storage_mode == StorageMode::Encrypted && key.is_none() {
+        let Some(key) = key else {
             return Err(AppError::locked("storage is locked"));
-        }
+        };
         if let Some(existing) = self.cache.read().await.get(&user.id).cloned() {
             return Ok(existing);
         }
@@ -1191,14 +1422,6 @@ impl StorageManager {
         }
         cache.insert(user.id, storage.clone());
         Ok(storage)
-    }
-
-    /// Open plain-mode storage. Fails for encrypted users.
-    pub async fn open_plain(&self, user: &User) -> Result<Arc<UserStorage>, AppError> {
-        if user.storage_mode != StorageMode::Plain {
-            return Err(AppError::bad_request("user storage is encrypted"));
-        }
-        self.open(user, None).await
     }
 
     /// Drop the cached handle after lock/logout. The last clone dropping
@@ -1732,8 +1955,7 @@ async fn backfill_chat_sender_names_from_participants_tx(
 pub struct UserStorage {
     pub user_id: Uuid,
     pub username: String,
-    pub mode: StorageMode,
-    key: Option<UserKey>,
+    key: UserKey,
     pool: SqlitePool,
     media_dir: PathBuf,
     paths: UserPaths,
@@ -1782,7 +2004,6 @@ impl std::fmt::Debug for UserStorage {
         f.debug_struct("UserStorage")
             .field("user_id", &self.user_id)
             .field("username", &self.username)
-            .field("mode", &self.mode)
             .field("key", &self.key)
             .finish_non_exhaustive()
     }
@@ -1826,25 +2047,17 @@ const AVATAR_FULL_MAX_FILES: usize = 50;
 pub const AVATAR_VARIANT_SIZES: [u32; 3] = [64, 128, 256];
 
 impl UserStorage {
-    async fn open(user: &User, key: Option<UserKey>, data_dir: &Path) -> Result<Self, AppError> {
+    async fn open(user: &User, key: UserKey, data_dir: &Path) -> Result<Self, AppError> {
         let paths = UserPaths::new(data_dir, &user.username)
             .map_err(|error| AppError::internal(format_args!("invalid username: {error}")))?;
         paths.ensure()?;
 
-        let key = match user.storage_mode {
-            StorageMode::Plain => None,
-            StorageMode::Encrypted => {
-                let key = key.ok_or_else(|| AppError::locked("storage is locked"))?;
-                verify_key_against_vault(&paths, &user.username, &key)?;
-                Some(key)
-            }
-        };
+        verify_key_against_vault(&paths, &user.username, &key)?;
 
         let pool = open_messages_pool(&paths.messages_db()).await?;
         let storage = Self {
             user_id: user.id,
             username: user.username.clone(),
-            mode: user.storage_mode,
             key,
             pool,
             media_dir: paths.media_dir(),
@@ -1862,10 +2075,10 @@ impl UserStorage {
         // account is handed out. The helper decrypts and re-encrypts rows with
         // this user's key, so it runs here rather than in the keyless schema
         // migration.
-        storage.migrate_legacy_placeholders().await?;
-        if let Err(error) = storage.migrate_legacy_transcriptions().await {
-            tracing::warn!(%error, "legacy transcript encryption migration failed");
+        if let Err(error) = storage.migrate_legacy_plaintext_fields().await {
+            tracing::warn!(%error, "legacy plaintext encryption migration failed");
         }
+        storage.migrate_legacy_placeholders().await?;
         // LID merge for every alias this database knows, including the
         // Phase-0 allow-list. Backups live only on the user's Google Drive, so
         // no server copy is taken here: each pair runs in its own SQLite
@@ -1931,9 +2144,7 @@ impl UserStorage {
     }
 
     fn key(&self) -> Result<&UserKey, AppError> {
-        self.key
-            .as_ref()
-            .ok_or_else(|| AppError::locked("storage is locked"))
+        Ok(&self.key)
     }
 
     fn aad(&self, field: &str, record_id: Uuid) -> String {
@@ -1949,13 +2160,8 @@ impl UserStorage {
         let Some(value) = value else {
             return Ok((None, 0));
         };
-        match self.mode {
-            StorageMode::Plain => Ok((Some(value.to_owned()), 0)),
-            StorageMode::Encrypted => {
-                let aad = self.aad(field, record_id);
-                Ok((Some(crypto::encrypt_field(self.key()?, &aad, value)), 1))
-            }
-        }
+        let aad = self.aad(field, record_id);
+        Ok((Some(crypto::encrypt_field(self.key()?, &aad, value)), 1))
     }
 
     fn decrypt_text(
@@ -1969,7 +2175,9 @@ impl UserStorage {
             return Ok(None);
         };
         if encrypted == 0 {
-            return Ok(Some(value));
+            return Err(AppError::internal(format_args!(
+                "refusing unencrypted {field} row; migrate legacy plain storage first"
+            )));
         }
         let aad = self.aad(field, record_id);
         crypto::decrypt_field(self.key()?, &aad, &value)
@@ -1977,41 +2185,16 @@ impl UserStorage {
             .map_err(|error| AppError::internal(format_args!("could not decrypt {field}: {error}")))
     }
 
-    /// Encrypt pre-existing plaintext transcripts in encrypted vaults once.
-    /// New rows are always encrypted on write; this upgrades legacy rows.
-    async fn migrate_legacy_transcriptions(&self) -> Result<usize, AppError> {
-        if self.mode != StorageMode::Encrypted {
+    /// Encrypt any pre-existing plaintext rows/files in this vault once, then
+    /// record a marker so later opens stay cheap. Idempotent.
+    pub(crate) async fn migrate_legacy_plaintext_fields(&self) -> Result<usize, AppError> {
+        if self.get_setting("encryption_migrated_v1").await?.as_deref() == Some("1") {
             return Ok(0);
         }
-        let rows = sqlx::query(
-            "SELECT id, transcription FROM media \
-             WHERE transcription IS NOT NULL AND transcription_enc = 0",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        let mut changed = 0usize;
-        for row in rows {
-            let raw_id: String = row.try_get("id")?;
-            let Ok(id) = Uuid::parse_str(&raw_id) else {
-                continue;
-            };
-            let Some(text): Option<String> = row.try_get("transcription")? else {
-                continue;
-            };
-            let aad = self.aad("media.transcription", id);
-            let stored = crypto::encrypt_field(self.key()?, &aad, &text);
-            let result = sqlx::query(
-                "UPDATE media SET transcription = ?, transcription_enc = 1 \
-                 WHERE id = ? AND transcription_enc = 0 AND transcription = ?",
-            )
-            .bind(&stored)
-            .bind(&raw_id)
-            .bind(&text)
-            .execute(&self.pool)
-            .await?;
-            changed += usize::try_from(result.rows_affected()).unwrap_or(0);
-        }
-        Ok(changed)
+        let rows = encrypt_legacy_plaintext_rows(&self.pool, &self.username, &self.key).await?;
+        let files = encrypt_legacy_media_files(&self.paths, &self.username, &self.key)?;
+        self.set_setting("encryption_migrated_v1", "1").await?;
+        Ok(rows + usize::try_from(files).unwrap_or(0))
     }
 
     /* --------------------------------------------------------------------- */
@@ -5461,9 +5644,8 @@ impl UserStorage {
     /* Account credentials                                                   */
     /* --------------------------------------------------------------------- */
 
-    /// Write a bridge account credential blob. Encrypted users get the
-    /// `credentials.enc` file encrypted with an AAD bound to user, account, and
-    /// source. Plain users get JSON on disk, consistent with WhatsApp creds.
+    /// Write a bridge account credential blob. The `credentials.enc` file is
+    /// encrypted with an AAD bound to user, account, and source.
     pub fn write_account_credentials(
         &self,
         account_id: Uuid,
@@ -5472,13 +5654,8 @@ impl UserStorage {
     ) -> Result<(), AppError> {
         let bytes = serde_json::to_vec(credentials)
             .map_err(|error| AppError::bad_request(format!("invalid credentials: {error}")))?;
-        let stored = match self.mode {
-            StorageMode::Plain => bytes,
-            StorageMode::Encrypted => {
-                let aad = self.account_credentials_aad(account_id, source);
-                crypto::encrypt_file(self.key()?, &aad, &bytes)
-            }
-        };
+        let aad = self.account_credentials_aad(account_id, source);
+        let stored = crypto::encrypt_file(self.key()?, &aad, &bytes);
         self.paths.ensure_account_dir(&account_id)?;
         atomic_write_private(&self.paths.account_credentials(&account_id), &stored)?;
         Ok(())
@@ -5499,17 +5676,12 @@ impl UserStorage {
             }
             Err(error) => return Err(error.into()),
         };
-        let plaintext = match self.mode {
-            StorageMode::Plain => stored,
-            StorageMode::Encrypted => {
-                let aad = self.account_credentials_aad(account_id, source);
-                crypto::decrypt_file(self.key()?, &aad, &stored).map_err(|error| {
-                    AppError::internal(format_args!(
-                        "could not decrypt account credentials: {error}"
-                    ))
-                })?
-            }
-        };
+        let aad = self.account_credentials_aad(account_id, source);
+        let plaintext = crypto::decrypt_file(self.key()?, &aad, &stored).map_err(|error| {
+            AppError::internal(format_args!(
+                "could not decrypt account credentials: {error}"
+            ))
+        })?;
         serde_json::from_slice(&plaintext).map_err(|error| {
             AppError::internal(format_args!("invalid account credentials: {error}"))
         })
@@ -6198,6 +6370,113 @@ impl UserStorage {
         Ok(messages)
     }
 
+    /// Decrypted rows for clip pal's internal inbox reader. Mirrors the old
+    /// script SQL shape (INCOMING_SQL) without exposing the database file.
+    pub async fn clip_pal_incoming(
+        &self,
+        after_rowid: i64,
+        limit: i64,
+    ) -> Result<Vec<Value>, AppError> {
+        let rows = sqlx::query(
+            "SELECT m.rowid AS rowid, m.id AS id, m.chat_id AS chat_id, m.text AS text, \
+                    m.text_enc AS text_enc, m.kind AS kind, m.media_id AS media_id, \
+                    md.kind AS media_kind, md.mime_type AS media_mime_type, \
+                    md.file_name AS media_file_name, md.size_bytes AS media_size_bytes, \
+                    md.width AS media_width, md.height AS media_height, \
+                    md.duration_ms AS media_duration_ms, m.timestamp AS timestamp, \
+                    m.sender_name AS sender_name, c.remote_id AS room \
+             FROM messages m JOIN chats c ON c.id = m.chat_id \
+             LEFT JOIN media md ON md.id = m.media_id \
+             WHERE m.rowid > ? AND m.direction = 'incoming' \
+               AND ((m.text IS NOT NULL AND m.text != '') OR m.media_id IS NOT NULL \
+                    OR (m.kind IS NOT NULL AND m.kind != 'text')) \
+               AND c.remote_id LIKE 'ppipac:dm:%' \
+             ORDER BY m.rowid ASC LIMIT ?",
+        )
+        .bind(after_rowid)
+        .bind(limit.clamp(1, 1000))
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let raw_id: String = row.try_get("id")?;
+            let id = Uuid::parse_str(&raw_id)
+                .map_err(|error| AppError::internal(format_args!("invalid message id: {error}")))?;
+            let text: Option<String> = row.try_get("text")?;
+            let text_enc: i64 = row.try_get("text_enc")?;
+            let text = self.decrypt_text("message.text", id, text, text_enc)?;
+            out.push(serde_json::json!({
+                "rowid": row.try_get::<i64, _>("rowid")?,
+                "id": raw_id,
+                "chat_id": row.try_get::<String, _>("chat_id")?,
+                "text": text,
+                "kind": row.try_get::<String, _>("kind")?,
+                "media_id": row.try_get::<Option<String>, _>("media_id")?,
+                "media_kind": row.try_get::<Option<String>, _>("media_kind")?,
+                "media_mime_type": row.try_get::<Option<String>, _>("media_mime_type")?,
+                "media_file_name": row.try_get::<Option<String>, _>("media_file_name")?,
+                "media_size_bytes": row.try_get::<Option<i64>, _>("media_size_bytes")?,
+                "media_width": row.try_get::<Option<i64>, _>("media_width")?,
+                "media_height": row.try_get::<Option<i64>, _>("media_height")?,
+                "media_duration_ms": row.try_get::<Option<i64>, _>("media_duration_ms")?,
+                "timestamp": row.try_get::<i64, _>("timestamp")?,
+                "sender_name": row.try_get::<Option<String>, _>("sender_name")?,
+                "room": row.try_get::<Option<String>, _>("room")?,
+            }));
+        }
+        Ok(out)
+    }
+
+    /// Decrypted context rows for one chat, newest first (CONTEXT_SQL shape).
+    pub async fn clip_pal_context(
+        &self,
+        chat_id: &str,
+        limit: i64,
+    ) -> Result<Vec<Value>, AppError> {
+        let rows = sqlx::query(
+            "SELECT m.id AS id, m.direction AS direction, m.sender_name AS sender_name, \
+                    m.text AS text, m.text_enc AS text_enc, m.kind AS kind, \
+                    m.media_id AS media_id, md.kind AS media_kind, \
+                    md.mime_type AS media_mime_type, md.file_name AS media_file_name, \
+                    md.size_bytes AS media_size_bytes, md.width AS media_width, \
+                    md.height AS media_height, md.duration_ms AS media_duration_ms \
+             FROM messages m LEFT JOIN media md ON md.id = m.media_id \
+             WHERE m.chat_id = ? \
+               AND ((m.text IS NOT NULL AND m.text != '') OR m.media_id IS NOT NULL \
+                    OR (m.kind IS NOT NULL AND m.kind != 'text')) \
+             ORDER BY m.timestamp DESC, m.rowid DESC LIMIT ?",
+        )
+        .bind(chat_id)
+        .bind(limit.clamp(1, 1000))
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let raw_id: String = row.try_get("id")?;
+            let id = Uuid::parse_str(&raw_id)
+                .map_err(|error| AppError::internal(format_args!("invalid message id: {error}")))?;
+            let text: Option<String> = row.try_get("text")?;
+            let text_enc: i64 = row.try_get("text_enc")?;
+            let text = self.decrypt_text("message.text", id, text, text_enc)?;
+            out.push(serde_json::json!({
+                "id": raw_id,
+                "direction": row.try_get::<String, _>("direction")?,
+                "sender_name": row.try_get::<Option<String>, _>("sender_name")?,
+                "text": text,
+                "kind": row.try_get::<String, _>("kind")?,
+                "media_id": row.try_get::<Option<String>, _>("media_id")?,
+                "media_kind": row.try_get::<Option<String>, _>("media_kind")?,
+                "media_mime_type": row.try_get::<Option<String>, _>("media_mime_type")?,
+                "media_file_name": row.try_get::<Option<String>, _>("media_file_name")?,
+                "media_size_bytes": row.try_get::<Option<i64>, _>("media_size_bytes")?,
+                "media_width": row.try_get::<Option<i64>, _>("media_width")?,
+                "media_height": row.try_get::<Option<i64>, _>("media_height")?,
+                "media_duration_ms": row.try_get::<Option<i64>, _>("media_duration_ms")?,
+            }));
+        }
+        Ok(out)
+    }
+
     /// Conservative placeholder for a local poll's readable network message.
     #[must_use]
     pub fn poll_summary(poll: &Poll) -> String {
@@ -6217,13 +6496,8 @@ impl UserStorage {
         let id = new.id.unwrap_or_else(Uuid::new_v4);
         let sha256 = crypto::sha256_hex(bytes);
         let size_bytes = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        let stored = match self.mode {
-            StorageMode::Plain => bytes.to_vec(),
-            StorageMode::Encrypted => {
-                let aad = self.aad("media", id);
-                crypto::encrypt_file(self.key()?, &aad, bytes)
-            }
-        };
+        let aad = self.aad("media", id);
+        let stored = crypto::encrypt_file(self.key()?, &aad, bytes);
 
         let path = self.media_path(id)?;
         atomic_write_private(&path, &stored)?;
@@ -6394,9 +6668,8 @@ impl UserStorage {
         Ok(())
     }
 
-    /// Store a finished transcript. Encrypted vaults always encrypt it at rest
-    /// (AAD `media.transcription:<media_id>`); plain vaults store plaintext
-    /// with the flag set to 0.
+    /// Store a finished transcript. Always encrypted at rest
+    /// (AAD `media.transcription:<media_id>`).
     pub async fn set_media_transcription_ready(
         &self,
         id: Uuid,
@@ -6494,15 +6767,10 @@ impl UserStorage {
             other => other?,
         };
 
-        let plaintext = match self.mode {
-            StorageMode::Plain => stored,
-            StorageMode::Encrypted => {
-                let aad = self.aad("media", id);
-                crypto::decrypt_file(self.key()?, &aad, &stored).map_err(|error| {
-                    AppError::internal(format_args!("could not decrypt media: {error}"))
-                })?
-            }
-        };
+        let aad = self.aad("media", id);
+        let plaintext = crypto::decrypt_file(self.key()?, &aad, &stored).map_err(|error| {
+            AppError::internal(format_args!("could not decrypt media: {error}"))
+        })?;
 
         if let Some(expected) = &media.sha256 {
             let actual = crypto::sha256_hex(&plaintext);
@@ -6515,10 +6783,12 @@ impl UserStorage {
     }
 
     async fn fetch_media(&self, id: Uuid) -> Result<Arc<zeroize::Zeroizing<Vec<u8>>>, FetchError> {
-        let (Some(remote), Some(key)) = (&self.remote, &self.key) else {
+        let Some(remote) = &self.remote else {
             return Err(FetchError::Unknown);
         };
-        remote.fetch(self.user_id, &self.username, key, id).await
+        remote
+            .fetch(self.user_id, &self.username, &self.key, id)
+            .await
     }
 
     /// Does anything but an ordinary old message need this file here? Such
@@ -6582,14 +6852,8 @@ impl UserStorage {
                 MediaBackupReadError::Unreadable
             }
         })?;
-        let plaintext = match self.mode {
-            StorageMode::Plain => stored,
-            StorageMode::Encrypted => {
-                let key = self.key().map_err(|_| MediaBackupReadError::Unreadable)?;
-                crypto::decrypt_file(key, &self.aad("media", id), &stored)
-                    .map_err(|_| MediaBackupReadError::Unreadable)?
-            }
-        };
+        let plaintext = crypto::decrypt_file(&self.key, &self.aad("media", id), &stored)
+            .map_err(|_| MediaBackupReadError::Unreadable)?;
         let plaintext = zeroize::Zeroizing::new(plaintext);
         if let Some(expected) = expected_sha256 {
             let actual = crypto::sha256_hex(&plaintext);
@@ -6752,16 +7016,8 @@ impl UserStorage {
         let Some(thumbnail) = thumbnail else {
             return;
         };
-        let stored = match self.mode {
-            StorageMode::Plain => thumbnail,
-            StorageMode::Encrypted => {
-                let Ok(key) = self.key() else {
-                    return;
-                };
-                let aad = self.aad("media.thumbnail", id);
-                crypto::encrypt_file(key, &aad, &thumbnail)
-            }
-        };
+        let aad = self.aad("media.thumbnail", id);
+        let stored = crypto::encrypt_file(&self.key, &aad, &thumbnail);
         let Some(path) = self.paths.media_thumbnail_file(&id.to_string()) else {
             return;
         };
@@ -6804,15 +7060,10 @@ impl UserStorage {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        let plaintext = match self.mode {
-            StorageMode::Plain => stored,
-            StorageMode::Encrypted => {
-                let aad = self.aad("media.thumbnail", id);
-                crypto::decrypt_file(self.key()?, &aad, &stored).map_err(|error| {
-                    AppError::internal(format_args!("could not decrypt thumbnail: {error}"))
-                })?
-            }
-        };
+        let aad = self.aad("media.thumbnail", id);
+        let plaintext = crypto::decrypt_file(self.key()?, &aad, &stored).map_err(|error| {
+            AppError::internal(format_args!("could not decrypt thumbnail: {error}"))
+        })?;
         let mime = sniff_image_mime(&plaintext).unwrap_or("application/octet-stream");
         Ok(Some((mime.to_owned(), plaintext)))
     }
@@ -6841,16 +7092,11 @@ impl UserStorage {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        let plaintext = match self.mode {
-            StorageMode::Plain => stored,
-            StorageMode::Encrypted => {
-                let record = format!("{id}.w{width}");
-                let aad = crypto::aad(&self.username, "media.thumbnail", &record);
-                crypto::decrypt_file(self.key()?, &aad, &stored).map_err(|error| {
-                    AppError::internal(format_args!("could not decrypt thumbnail: {error}"))
-                })?
-            }
-        };
+        let record = format!("{id}.w{width}");
+        let aad = crypto::aad(&self.username, "media.thumbnail", &record);
+        let plaintext = crypto::decrypt_file(self.key()?, &aad, &stored).map_err(|error| {
+            AppError::internal(format_args!("could not decrypt thumbnail: {error}"))
+        })?;
         let mime = sniff_image_mime(&plaintext).unwrap_or("image/jpeg");
         Ok(Some((mime.to_owned(), plaintext)))
     }
@@ -6865,14 +7111,9 @@ impl UserStorage {
         if width == THUMBNAIL_MAX_EDGE {
             return Ok(());
         }
-        let stored = match self.mode {
-            StorageMode::Plain => bytes.to_vec(),
-            StorageMode::Encrypted => {
-                let record = format!("{id}.w{width}");
-                let aad = crypto::aad(&self.username, "media.thumbnail", &record);
-                crypto::encrypt_file(self.key()?, &aad, bytes)
-            }
-        };
+        let record = format!("{id}.w{width}");
+        let aad = crypto::aad(&self.username, "media.thumbnail", &record);
+        let stored = crypto::encrypt_file(self.key()?, &aad, bytes);
         let Some(path) = self
             .paths
             .media_thumbnail_variant_file(&id.to_string(), width)
@@ -6904,13 +7145,7 @@ impl UserStorage {
         let path = self
             .media_path(id)
             .map_err(|_| std::io::Error::other("invalid media path"))?;
-        let stored = match (&self.mode, &self.key) {
-            (StorageMode::Encrypted, Some(key)) => {
-                crypto::encrypt_file(key, &self.aad("media", id), content)
-            }
-            (StorageMode::Encrypted, None) => return Err(std::io::Error::other("storage locked")),
-            (StorageMode::Plain, _) => content.to_vec(),
-        };
+        let stored = crypto::encrypt_file(&self.key, &self.aad("media", id), content);
         create_dir_private(&self.media_dir)?;
         atomic_write_private(&path, &stored)
     }
@@ -13478,11 +13713,7 @@ fn verify_key_against_vault(
     key: &UserKey,
 ) -> Result<(), AppError> {
     let vault = read_vault(paths)?;
-    let Vault::Encrypted { verifier_b64, .. } = vault else {
-        return Err(AppError::internal(
-            "vault mode does not match user storage mode",
-        ));
-    };
+    let Vault::Encrypted { verifier_b64, .. } = vault;
     let expected = crypto::b64_decode(&verifier_b64)
         .map_err(|error| AppError::internal(format_args!("invalid vault verifier: {error}")))?;
     if expected.len() != 32 {
@@ -13547,7 +13778,7 @@ mod tests {
 
     #[tokio::test]
     async fn message_remote_id_lookup_uses_its_index() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let rows = sqlx::query(
             "EXPLAIN QUERY PLAN SELECT id FROM messages WHERE chat_id = ? AND remote_id = ?",
         )
@@ -13584,7 +13815,7 @@ mod tests {
 
     #[tokio::test]
     async fn avatar_negative_markers_expire_by_kind_and_clear_on_reconnect() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "jid-avatar-ttl", "Avatar").await;
         let chat_marker = storage
             .paths
@@ -13641,7 +13872,7 @@ mod tests {
 
     #[tokio::test]
     async fn avatar_url_compare_and_swap_rejects_stale_resolver_writes() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "jid-avatar-url-cas", "Avatar").await;
         storage
             .set_chat_avatar_url(chat.id, Some("https://cdn.example/old.jpg"))
@@ -13888,11 +14119,8 @@ mod tests {
         }
     }
 
-    async fn plain_storage() -> (tempfile::TempDir, StorageManager, User, Arc<UserStorage>) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let manager = StorageManager::new(dir.path().to_path_buf());
-        let user = test_user(StorageMode::Plain, "alice");
-        let storage = manager.open(&user, None).await.expect("open");
+    async fn test_storage() -> (tempfile::TempDir, StorageManager, User, Arc<UserStorage>) {
+        let (dir, manager, user, _key, storage) = encrypted_storage().await;
         (dir, manager, user, storage)
     }
 
@@ -13978,7 +14206,7 @@ mod tests {
 
     #[tokio::test]
     async fn scan_search_offset_counts_matches_not_raw_rows() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "jid-search", "Search").await;
         // Non-matching rows sit between matches: an SQL OFFSET over raw rows
         // would repeat matches across pages.
@@ -14019,7 +14247,7 @@ mod tests {
 
     #[tokio::test]
     async fn plain_chat_and_message_pagination() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "jid-1", "Alice").await;
         assert_eq!(chat.remote_id.as_deref(), Some("jid-1"));
 
@@ -14065,7 +14293,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_upsert_chat_for_the_same_remote_id_returns_one_chat() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let account_id = Uuid::new_v4();
         let remote_id = "race-chat@s.whatsapp.net";
         let new_chat = || NewChat {
@@ -14103,7 +14331,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_duplicate_message_insert_is_idempotent() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "race-chat-messages", "Race").await;
         let mut message = new_message(chat.id, "hello", 1_000);
         message.remote_id = Some("race-message".to_owned());
@@ -14129,7 +14357,7 @@ mod tests {
 
     #[tokio::test]
     async fn mark_read_if_unread_never_clears_a_newer_unread() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "cas@s.whatsapp.net", "CAS").await;
         storage.increment_unread(chat.id).await.expect("unread");
         // A message lands after the bridge snapshot was read: the counter is
@@ -14150,7 +14378,7 @@ mod tests {
 
     #[tokio::test]
     async fn mark_all_read_clears_every_chat_or_only_the_filtered_source() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let wa = make_chat(&storage, "wa@s.whatsapp.net", "WA").await;
         let tg = storage
             .upsert_chat(NewChat {
@@ -14190,7 +14418,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_remote_id_resolves_the_send_echo_race_in_both_orders() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "jid-race", "Race").await;
 
         // Order one: the sender's own update lands before the echo.
@@ -14297,7 +14525,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_remote_id_copies_placeholder_identity_and_media_to_echo_owner() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "jid-echo-copy", "Echo Copy").await;
         let media = storage
             .insert_media(
@@ -14382,7 +14610,7 @@ mod tests {
 
     #[tokio::test]
     async fn claim_failed_retry_reconciles_dispatched_rows_instead_of_resending() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "jid-claim", "Claim").await;
         let dispatched = storage
             .insert_message(NewMessage {
@@ -14452,7 +14680,7 @@ mod tests {
     /// must not keep the message green.
     #[tokio::test]
     async fn failed_receipt_overrides_optimistic_ticks_and_recovers() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "jid-failed", "Failed").await;
 
         for (index, optimistic) in [
@@ -14552,7 +14780,7 @@ mod tests {
     /// it, `read_at` never moves back, and a nameless replay keeps the name.
     #[tokio::test]
     async fn message_readers_are_idempotent_and_forward_only() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = storage
             .upsert_chat(NewChat {
                 id: None,
@@ -14760,7 +14988,7 @@ mod tests {
 
     #[tokio::test]
     async fn cleans_generic_system_messages_and_repairs_chat_state_once() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "cleanup-chat", "Cleanup").await;
         let insert = |text: &'static str, kind, timestamp_ms| {
             let storage = Arc::clone(&storage);
@@ -15061,7 +15289,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn transcriptions_are_encrypted_at_rest_and_legacy_plaintext_still_reads() {
+    async fn transcriptions_are_encrypted_at_rest_and_legacy_plaintext_migrates() {
         let (_dir, _manager, _user, _key, storage) = encrypted_storage().await;
         let chat = make_chat(&storage, "jid-transcript", "Voice").await;
         let secret = "tajný přepis hlasové zprávy";
@@ -15159,7 +15387,8 @@ mod tests {
             Some("transcription_timeout")
         );
 
-        // Legacy plaintext rows (transcription_enc = 0) still read safely.
+        // Legacy plaintext rows (transcription_enc = 0) are refused until
+        // the one-time migration encrypts them.
         sqlx::query(
             "UPDATE media SET transcription = ?, transcription_enc = 0, \
              transcription_status = 'ready', transcription_language = 'cs', \
@@ -15170,26 +15399,20 @@ mod tests {
         .execute(storage.pool())
         .await
         .expect("legacy row");
-        let legacy = storage
+        let refused = storage
             .get_media(media.id)
             .await
-            .expect("get")
-            .expect("media");
-        assert_eq!(legacy.transcription.as_deref(), Some("starý prostý přepis"));
-        let legacy_msg = storage
-            .find_message_by_media_id(media.id)
-            .await
-            .expect("find")
-            .expect("message");
-        assert_eq!(
-            legacy_msg.media.as_ref().unwrap().transcription.as_deref(),
-            Some("starý prostý přepis")
-        );
+            .expect_err("unencrypted refused");
+        assert_eq!(refused.code(), "internal_error");
 
-        // Opening/migrating a vault re-encrypts legacy plaintext transcripts.
+        // The migration re-encrypts legacy plaintext fields once.
+        storage
+            .set_setting("encryption_migrated_v1", "0")
+            .await
+            .expect("clear marker");
         assert_eq!(
             storage
-                .migrate_legacy_transcriptions()
+                .migrate_legacy_plaintext_fields()
                 .await
                 .expect("migrate"),
             1
@@ -15232,7 +15455,7 @@ mod tests {
 
     #[tokio::test]
     async fn gallery_lists_live_images_and_skips_documents_or_deleted_messages() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "jid-gallery", "Gallery").await;
         let media = |kind: MediaKind, name: &str| NewMedia {
             id: None,
@@ -15298,7 +15521,7 @@ mod tests {
 
     #[tokio::test]
     async fn deleted_content_is_hidden_unless_requested() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "jid-1", "Alice").await;
         let mut message = new_message(chat.id, "delete me", 1_000);
         message.view_once = true;
@@ -15338,7 +15561,7 @@ mod tests {
 
     #[tokio::test]
     async fn reply_hydration_batches_target_queries_and_redacts() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "jid-reply", "Reply").await;
         let mut targets = Vec::new();
         for index in 0..3 {
@@ -15418,7 +15641,7 @@ mod tests {
 
     #[tokio::test]
     async fn contacts_and_settings_roundtrip() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         storage
             .upsert_contacts(vec![
                 NewContact {
@@ -15461,7 +15684,7 @@ mod tests {
 
     #[tokio::test]
     async fn empty_lid_contact_event_keeps_canonical_contact_fields() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let canonical = "420123@s.whatsapp.net";
         let lid = "123@lid";
         storage
@@ -15504,7 +15727,7 @@ mod tests {
 
     #[tokio::test]
     async fn notification_sender_name_prefers_the_saved_contact_name() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "group@g.us", "Team").await;
         let sender = "420606666758@lid";
         let canonical = "420606666758@s.whatsapp.net";
@@ -15564,7 +15787,7 @@ mod tests {
 
     #[tokio::test]
     async fn notification_sender_name_rejects_lid_and_opaque_names_with_phone_fallback() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "group-raw-lid@g.us", "Team").await;
         let lid = "166279759564999@lid";
         let canonical = "420722716449@s.whatsapp.net";
@@ -15742,8 +15965,28 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let manager = StorageManager::new(dir.path().to_path_buf());
         // A username no other test opens, so the gate cannot park a bystander.
-        let user = test_user(StorageMode::Plain, "openrace");
+        let user = test_user(StorageMode::Encrypted, "openrace");
         legacy_user_database(dir.path(), &user.username).await;
+        let key = UserKey::generate();
+        let paths = UserPaths::new(dir.path(), &user.username).expect("paths");
+        paths.ensure().expect("dirs");
+        write_vault(
+            &paths,
+            &Vault::Encrypted {
+                version: 1,
+                kdf: crate::models::VaultKdf {
+                    algo: "argon2id".to_owned(),
+                    kek_source: None,
+                    salt_b64: crypto::b64_encode(&[1_u8; 16]),
+                    m_cost: 65_536,
+                    t_cost: 3,
+                    p_cost: 1,
+                },
+                wrapped_dek_b64: crypto::b64_encode(&[2_u8; 72]),
+                verifier_b64: crypto::b64_encode(&crypto::verifier(&key, &user.username)),
+            },
+        )
+        .expect("vault");
 
         // Determinism: `test_hooks` makes both callers park *after* the cache
         // miss, so both futures are inside the check-then-act window before
@@ -15752,7 +15995,10 @@ mod tests {
         // hidden by `open`'s single retry, which is exactly how the transient
         // error reached a client in production).
         test_hooks::arm("openrace");
-        let (first, second) = tokio::join!(manager.open(&user, None), manager.open(&user, None));
+        let (first, second) = tokio::join!(
+            manager.open(&user, Some(key.clone())),
+            manager.open(&user, Some(key.clone()))
+        );
         test_hooks::disarm();
         let first = first.expect("first open");
         let second = second.expect("second open");
@@ -15953,7 +16199,7 @@ mod tests {
 
     #[tokio::test]
     async fn notification_level_and_network_mute_stay_synchronized() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "sync@example", "Sync").await;
         assert_eq!(chat.notification_level, NotificationLevel::All);
         let updated = storage
@@ -16004,7 +16250,7 @@ mod tests {
 
     #[tokio::test]
     async fn expired_platform_mutes_normalize_and_corrupt_levels_fall_back() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "expiry@example", "Expiry").await;
         let updated = storage
             .set_chat_muted_until(chat.id, Some(now() + chrono::Duration::hours(1)))
@@ -16157,7 +16403,7 @@ mod tests {
 
     #[tokio::test]
     async fn merge_lid_chat_moves_stranded_and_dedupes_by_remote_id() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let lid = make_chat(&storage, "123@lid", "Peer").await;
         let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
 
@@ -16196,7 +16442,7 @@ mod tests {
 
     #[tokio::test]
     async fn merge_lid_chat_is_idempotent() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let lid = make_chat(&storage, "123@lid", "Peer").await;
         let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
         storage
@@ -16229,7 +16475,7 @@ mod tests {
 
     #[tokio::test]
     async fn merge_lid_chat_leaves_a_lid_only_chat_alone() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let lid = make_chat(&storage, "123@lid", "Lonely").await;
         storage
             .insert_message(message_with(lid.id, "wa-1", "one", 1_000))
@@ -16255,7 +16501,7 @@ mod tests {
 
     #[tokio::test]
     async fn merge_lid_chat_clamps_unread_to_incoming_messages() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let lid = make_chat(&storage, "123@lid", "Peer").await;
         let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
         for index in 0..4 {
@@ -16292,7 +16538,7 @@ mod tests {
 
     #[tokio::test]
     async fn merge_lid_chat_unions_flags_and_takes_later_mutes() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let lid = make_chat(&storage, "123@lid", "Peer").await;
         let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
         storage
@@ -16336,7 +16582,7 @@ mod tests {
 
     #[tokio::test]
     async fn merge_lid_chat_keeps_the_real_name() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         make_chat(&storage, "123@lid", "+193479770689581").await;
         let pn = make_chat(&storage, "420123@s.whatsapp.net", "nevi").await;
         storage
@@ -16359,7 +16605,7 @@ mod tests {
 
     #[tokio::test]
     async fn merge_lid_chat_moves_messages_without_a_remote_id() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let lid = make_chat(&storage, "123@lid", "Peer").await;
         let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
         storage
@@ -16391,7 +16637,7 @@ mod tests {
 
     #[tokio::test]
     async fn merge_lid_chat_unions_status_reactions_and_poll_votes() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let lid = make_chat(&storage, "123@lid", "Peer").await;
         let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
 
@@ -16479,7 +16725,7 @@ mod tests {
 
     #[tokio::test]
     async fn merge_lid_chat_preserves_pins_from_either_duplicate() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let lid = make_chat(&storage, "123@lid", "Peer").await;
         let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
         let base = now_ms();
@@ -16636,7 +16882,7 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn merge_lid_chat_unions_view_once_viewed_and_revealed_state() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let lid = make_chat(&storage, "123@lid", "Peer").await;
         let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
         let media_new = |view_once: bool, name: &str| NewMedia {
@@ -16778,7 +17024,7 @@ mod tests {
 
     #[tokio::test]
     async fn merge_lid_chat_waits_for_poll_lock_before_writing() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let lid = make_chat(&storage, "123@lid", "Peer").await;
         let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
         let canon = storage
@@ -16831,7 +17077,7 @@ mod tests {
 
     #[tokio::test]
     async fn merge_lid_chat_waits_for_alias_poll_lock_before_writing() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let lid = make_chat(&storage, "123@lid", "Peer").await;
         let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
         let canon = storage
@@ -16884,7 +17130,7 @@ mod tests {
 
     #[tokio::test]
     async fn poll_locks_are_pruned_after_use() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         for _ in 0..50 {
             let guard = storage.lock_poll(Uuid::new_v4()).await;
             drop(guard);
@@ -16895,7 +17141,7 @@ mod tests {
 
     #[tokio::test]
     async fn merge_lid_chat_repoints_replies_to_the_surviving_message() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let lid = make_chat(&storage, "123@lid", "Peer").await;
         let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
         let alias_message = storage
@@ -16929,7 +17175,7 @@ mod tests {
 
     #[tokio::test]
     async fn lid_merge_never_creates_server_backups() {
-        let (dir, _manager, user, storage) = plain_storage().await;
+        let (dir, _manager, user, key, storage) = encrypted_storage().await;
         let path = storage.paths.messages_db();
         // A legacy snapshot from an older version is left for the user to move
         // or delete; opening and merging must not create or prune anything.
@@ -16957,7 +17203,10 @@ mod tests {
 
         // The startup path (open + reconcile) creates no snapshots either.
         let reopened_manager = StorageManager::new(dir.path().to_path_buf());
-        let reopened = reopened_manager.open(&user, None).await.expect("reopen");
+        let reopened = reopened_manager
+            .open(&user, Some(key.clone()))
+            .await
+            .expect("reopen");
         assert_eq!(
             reopened
                 .reconcile_lid_aliases()
@@ -16977,7 +17226,7 @@ mod tests {
 
     #[tokio::test]
     async fn learning_a_lid_alias_merges_the_existing_lid_chat() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let lid = make_chat(&storage, "123@lid", "Peer").await;
         let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
         storage
@@ -17037,7 +17286,7 @@ mod tests {
 
     #[tokio::test]
     async fn startup_reconciliation_merges_every_recorded_alias_and_is_idempotent() {
-        let (dir, _manager, user, storage) = plain_storage().await;
+        let (dir, _manager, user, key, storage) = encrypted_storage().await;
         let pairs = [
             ("111@lid", "420111@s.whatsapp.net"),
             ("222@lid", "420222@s.whatsapp.net"),
@@ -17063,7 +17312,10 @@ mod tests {
 
         // A fresh manager opening the same data directory is the startup path.
         let reopened_manager = StorageManager::new(dir.path().to_path_buf());
-        let reopened = reopened_manager.open(&user, None).await.expect("reopen");
+        let reopened = reopened_manager
+            .open(&user, Some(key.clone()))
+            .await
+            .expect("reopen");
         for (lid_remote, pn_remote) in pairs {
             assert_eq!(
                 reopened
@@ -17103,7 +17355,7 @@ mod tests {
 
     #[tokio::test]
     async fn merge_lid_chat_keeps_the_furthest_status_and_client_id() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let lid = make_chat(&storage, "123@lid", "Peer").await;
         let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
         let canon = storage
@@ -17142,7 +17394,7 @@ mod tests {
 
     #[tokio::test]
     async fn learning_an_alias_cleans_the_lid_contact_row() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let now = now_ms();
         for (remote_id, name, nickname, phone) in [
             ("123@lid", None, Some("LidNick"), Some("+123")),
@@ -17200,7 +17452,7 @@ mod tests {
 
     #[tokio::test]
     async fn cleanup_lid_contact_row_keeps_nickname_and_writes_missing_alias() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let now = now_ms();
         for (remote_id, name, nickname) in [
             ("555@lid", "Peer Lid", Some("LidNick")),
@@ -17255,7 +17507,7 @@ mod tests {
 
     #[tokio::test]
     async fn contacts_reject_masked_names_and_non_person_jids() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         storage
             .upsert_contacts(vec![
                 NewContact {
@@ -17311,7 +17563,7 @@ mod tests {
 
     #[tokio::test]
     async fn saved_contact_name_beats_push_and_refreshes_title_and_messages() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let remote = "420732938001@s.whatsapp.net";
         let chat = make_chat(&storage, remote, remote).await;
         let mut message = message_with(chat.id, "wa-push-1", "hi", 1_000);
@@ -17438,7 +17690,7 @@ mod tests {
 
     #[tokio::test]
     async fn contact_alias_ids_expose_lid_twin() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let lid = "82536487207026@lid";
         let pn = "420732938001@s.whatsapp.net";
         storage
@@ -17476,7 +17728,7 @@ mod tests {
 
     #[tokio::test]
     async fn backfill_updates_stale_saved_name_and_repairs_opaque_token() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let now = now_ms();
         let pn = "420732938001@s.whatsapp.net";
         let opaque_pn = "420722716449@s.whatsapp.net";
@@ -17604,7 +17856,7 @@ mod tests {
 
     #[tokio::test]
     async fn rename_direct_chat_respects_saved_priority_and_custom_title() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let remote = "420111222333@s.whatsapp.net";
         storage
             .upsert_contacts_with_sources(vec![NewContactSync {
@@ -17652,7 +17904,7 @@ mod tests {
 
     #[tokio::test]
     async fn notification_and_participants_skip_masked_names() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "group@g.us", "Team").await;
         let sender = "420606666758@lid";
         let canonical = "420606666758@s.whatsapp.net";
@@ -17708,7 +17960,7 @@ mod tests {
 
     #[tokio::test]
     async fn backfill_contact_names_repairs_live_fixtures_and_is_idempotent() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let now = now_ms();
         // Fixtures matching the live findings: a masked canonical PN row with
         // a valid LID alias name, a masked phone with no alias, group/channel
@@ -17962,7 +18214,7 @@ mod tests {
 
     #[tokio::test]
     async fn backfill_contact_names_repairs_instagram_emoji_sender_names_on_open() {
-        let (_dir, manager, user, storage) = plain_storage().await;
+        let (_dir, manager, user, key, storage) = encrypted_storage().await;
         let group = storage
             .upsert_chat(NewChat {
                 id: None,
@@ -18047,7 +18299,10 @@ mod tests {
         // from chat_participants and keeps valid names untouched.
         drop(storage);
         manager.clear().await;
-        let reopened = manager.open(&user, None).await.expect("reopen");
+        let reopened = manager
+            .open(&user, Some(key.clone()))
+            .await
+            .expect("reopen");
         for (id, expected) in [
             (null_name.id, Some("🥔")),
             (empty_name.id, Some("🥔")),
@@ -18093,7 +18348,7 @@ mod tests {
 
     #[tokio::test]
     async fn participant_ingest_backfills_missing_sender_names_from_emoji_names() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let group = storage
             .upsert_chat(NewChat {
                 id: None,
@@ -18181,7 +18436,7 @@ mod tests {
 
     #[tokio::test]
     async fn backfill_phone_fallback_merges_nickname_and_writes_alias() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let now = now_ms();
         for (id, remote_id, name, nickname, phone) in [
             (
@@ -18249,7 +18504,7 @@ mod tests {
 
     #[tokio::test]
     async fn backfill_contact_names_runs_when_storage_opens() {
-        let (_dir, manager, user, storage) = plain_storage().await;
+        let (_dir, manager, user, key, storage) = encrypted_storage().await;
         let now = now_ms();
         for (id, remote_id, name) in [
             ("c-group-open", "120363041208266147@g.us", "Team"),
@@ -18279,7 +18534,10 @@ mod tests {
         }
         drop(storage);
         manager.clear().await;
-        let reopened = manager.open(&user, None).await.expect("reopen");
+        let reopened = manager
+            .open(&user, Some(key.clone()))
+            .await
+            .expect("reopen");
         let contacts = reopened.list_contacts().await.expect("contacts");
         assert!(contacts
             .iter()
@@ -18293,7 +18551,7 @@ mod tests {
 
     #[tokio::test]
     async fn repair_lid_metadata_resolves_a_lid_title_through_the_alias() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let lid = make_chat(&storage, "123@lid", "123").await;
         sqlx::query(
             "INSERT INTO contacts \
@@ -18321,7 +18579,7 @@ mod tests {
 
     #[tokio::test]
     async fn pre_existing_alias_still_merges_and_second_learn_is_idempotent() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let lid = make_chat(&storage, "123@lid", "Peer").await;
         let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
         storage
@@ -18369,7 +18627,7 @@ mod tests {
 
     #[tokio::test]
     async fn contact_identity_and_rename_resolve_through_the_alias() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let lid = make_chat(&storage, "123@lid", "123").await;
         let pn = make_chat(&storage, "420123@s.whatsapp.net", "+420123").await;
         let now = now_ms();
@@ -18448,7 +18706,7 @@ mod tests {
 
     #[tokio::test]
     async fn startup_reconciliation_respects_account_scopes() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let accounts = [Uuid::new_v4(), Uuid::new_v4()];
         let mut pairs = Vec::new();
         for account_id in accounts {
@@ -18543,7 +18801,7 @@ mod tests {
 
     #[tokio::test]
     async fn chat_media_hides_view_once_text_and_its_links() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "jid-once-text", "Once text").await;
         let normal = new_message(chat.id, "normal https://example.com/ok", 1_000);
         let normal = storage.insert_message(normal).await.expect("normal");
@@ -18568,7 +18826,7 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn chat_media_cache_refreshes_on_mutations_and_bounds_entries() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "jid-cache-media", "Cache media").await;
         let link = storage
             .insert_message(new_message(
@@ -18720,7 +18978,7 @@ mod tests {
 
     #[tokio::test]
     async fn chat_aliases_only_point_from_a_lid_to_a_phone_jid() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         assert!(storage
             .upsert_chat_alias("123@lid", "420123@s.whatsapp.net", None)
             .await
@@ -18753,7 +19011,7 @@ mod tests {
 
     #[tokio::test]
     async fn linked_caption_for_finds_late_caption_without_time_window() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "jid-late-link", "Late").await;
         let base_ms = now_ms() - 20 * 60 * 1000;
         let mut media = new_message(chat.id, "", base_ms);
@@ -18838,7 +19096,7 @@ mod tests {
 
     #[tokio::test]
     async fn sender_avatar_stale_window_is_served_but_transient_sidecar_expires_cleanly() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let sender = "stale-sender@s.whatsapp.net";
         let base = vec![1u8, 2, 3, 4];
         let variant = vec![9u8, 8, 7];
@@ -18974,7 +19232,7 @@ mod tests {
     async fn sender_avatar_shorten_sidecar_failure_keeps_stale_and_never_extends_mtime() {
         use std::os::unix::fs::PermissionsExt;
 
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let base = vec![5u8, 6, 7, 8];
 
         // A failed sidecar write must not touch the base mtime (or write a
@@ -19043,7 +19301,7 @@ mod tests {
 
     #[tokio::test]
     async fn sender_avatar_backoff_does_not_resurrect_past_max_age_bytes() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let base = vec![1u8, 2, 3, 4];
 
         // >30d base with a valid backoff sidecar must be treated as expired and
@@ -19139,7 +19397,7 @@ mod tests {
 
     #[tokio::test]
     async fn transient_avatar_ttl_and_variant_freshness_never_promote_stale_cache() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "jid-ttl-order", "Avatar").await;
         let base = vec![1u8, 2, 3, 4];
         let variant = vec![9u8, 8, 7];
@@ -19226,7 +19484,7 @@ mod tests {
 
     #[tokio::test]
     async fn failed_transient_store_does_not_replace_base_and_failed_permanent_keeps_short_ttl() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "jid-ttl-failure", "Avatar").await;
         let old = vec![1u8, 2, 3];
         let new = vec![4u8, 5, 6];
@@ -19274,7 +19532,7 @@ mod tests {
 
     #[tokio::test]
     async fn unchanged_avatar_url_writes_do_not_touch_updated_at() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let (_dir, _manager, _user, storage) = test_storage().await;
         let chat = make_chat(&storage, "jid-avatar-no-churn", "Avatar").await;
         storage
             .set_chat_avatar_url(chat.id, Some("https://cdn.example/a.jpg"))
@@ -19332,7 +19590,7 @@ mod tests {
     /// on unlock too). The rename waits for it instead of getting lost.
     #[tokio::test]
     async fn local_names_wait_for_a_concurrent_writer() {
-        let (_dir, _manager, user, storage) = plain_storage().await;
+        let (_dir, _manager, user, storage) = test_storage().await;
         let peer = Uuid::new_v4();
         let (low, high) = (user.id.min(peer), user.id.max(peer));
         let chat = make_chat(&storage, &format!("ppipac:dm:{low}:{high}"), "bob").await;

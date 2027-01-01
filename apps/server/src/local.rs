@@ -16,7 +16,7 @@
 //! `Capabilities::local_dm()` and mirrors the actions that only touch the two
 //! participants: read receipts, typing, edits, deletes, reactions and media.
 //! Media bytes are read from the sender's vault and re-stored with a fresh id
-//! in each recipient's own vault (plain for the assistant, encrypted for people);
+//! in each recipient's own encrypted vault;
 //! each action updates the other account's own copy and broadcasts the event
 //! there; none of them is a network claim.
 
@@ -34,7 +34,7 @@ use crate::db::Database;
 use crate::error::AppError;
 use crate::models::{
     Chat, ChatKind, DeliveryStatus, Direction, MediaKind, Message, MessageKind, NewChat, NewMedia,
-    NewMessage, Source, StorageMode, User,
+    NewMessage, Source, User,
 };
 use crate::state::AppState;
 use crate::storage::UserStorage;
@@ -1608,20 +1608,18 @@ where
 pub async fn flush_inbox(state: &Arc<AppState>, user: &User) {
     let lock = state.local.replay_lock(user.id).await;
     let _replay = lock.lock().await;
-    if user.storage_mode == StorageMode::Encrypted {
-        let Some(key) = state.unlocks.peek_key(user.id) else {
-            return;
-        };
-        if let Err(error) = state
-            .db
-            .set_inbox_key(user.id, &crypto::inbox_public_key(&key))
-            .await
-        {
-            tracing::warn!(code = error.code(), "could not publish an inbox key");
-        }
-        if let Err(error) = state.local.restore(user.id, &key).await {
-            tracing::warn!(code = error.code(), "could not read the sealed queue");
-        }
+    let Some(key) = state.unlocks.peek_key(user.id) else {
+        return;
+    };
+    if let Err(error) = state
+        .db
+        .set_inbox_key(user.id, &crypto::inbox_public_key(&key))
+        .await
+    {
+        tracing::warn!(code = error.code(), "could not publish an inbox key");
+    }
+    if let Err(error) = state.local.restore(user.id, &key).await {
+        tracing::warn!(code = error.code(), "could not read the sealed queue");
     }
     flush_pending(state, user.clone()).await;
     crate::api::flush_pending_bridge(state, user).await;

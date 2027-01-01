@@ -1066,9 +1066,11 @@ paths:
       operationId: register
       summary: Create an account
       description: |
-        In `encrypted` mode the client generates the vault. The PIN, KEK, and
-        unwrapped DEK never reach the server during registration. In `plain`
-        mode no vault key material is used; the server stores data unencrypted.
+        The client generates the vault; `storage_mode` must be `"encrypted"`
+        and `vault` an EncryptedVault. The PIN, KEK, and unwrapped DEK never
+        reach the server during registration. Legacy plain registration
+        (`storage_mode: "plain"`, a plain vault, or a missing vault) is
+        rejected with `400 encrypted_required`.
 
         The first account on an empty instance becomes `owner`. When an
         explicit cap is set (`max_users > 0`), registration is closed with 403
@@ -1092,6 +1094,41 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/auth/migrate-storage:
+    post:
+      tags: [auth]
+      operationId: migrateStorage
+      summary: Convert a legacy plain account to encrypted storage
+      description: |
+        One-time migration for a legacy `plain` account from an older server.
+        Requires the account password, a new EncryptedVault and the raw `dek_b64`
+        matching its verifier. The server encrypts all existing plaintext
+        storage with that DEK and clears the legacy flag. Accounts that are
+        already encrypted return `409 already_encrypted`; a legacy account's
+        normal login/session is rejected with `403 plain_migration_required`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MigrateStorageRequest"
+      responses:
+        "200":
+          description: Legacy storage migrated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "409":
           $ref: "#/components/responses/Conflict"
         "500":
@@ -1169,7 +1206,7 @@ paths:
       description: |
         The client sends the unwrapped DEK over TLS. The server verifies it
         against `verifier_b64`, keeps a copy in memory, and auto-locks after
-        `UNLOCK_IDLE_MINUTES` of inactivity. Plain-mode users are always unlocked.
+        `UNLOCK_IDLE_MINUTES` of inactivity. An encrypted vault starts locked until `/auth/unlock`.
       requestBody:
         required: true
         content:
@@ -4235,8 +4272,7 @@ paths:
       operationId: getDriveBackupStatus
       summary: Get the user's Google Drive backup status
       description: |
-        Encrypted vaults only. Plain-mode vaults return
-        `403 plain_mode_unsupported`.
+        Encrypted vaults only.
       responses:
         "200":
           description: Current Drive backup status
@@ -4261,8 +4297,7 @@ paths:
         present, must be either the absolute settings URL
         `{PUBLIC_URL}/app/settings` (same scheme/host/port as PUBLIC_URL) or the
         deep link `ppipac://settings`; relative paths are rejected with
-        `400 invalid_return_to`. Plain-mode vaults return
-        `403 plain_mode_unsupported`. Unconfigured servers return
+        `400 invalid_return_to`. Unconfigured servers return
         `503 drive_not_configured`.
       requestBody:
         required: true
@@ -4343,8 +4378,7 @@ paths:
       summary: Disconnect the user's Google Drive backup
       description: |
         Removes the locally stored Google token; files already in Drive are
-        left untouched. Plain-mode vaults return
-        `403 plain_mode_unsupported`; unconfigured servers return
+        left untouched. Unconfigured servers return
         `503 drive_not_configured`.
       responses:
         "200":
@@ -4373,8 +4407,8 @@ paths:
       summary: Trigger an immediate Google Drive backup
       description: |
         Manual backup bypasses the dirty/debounce delay. Errors:
-        `403 plain_mode_unsupported`, `409 drive_not_connected`,
-        `423 locked`, `503 drive_not_configured`; the returned status reflects
+        `409 drive_not_connected`, `423 locked`, `503 drive_not_configured`;
+        the returned status reflects
         `dirty`, `last_error_code`, and any `reconnect_required` state.
       responses:
         "202":
@@ -4406,8 +4440,8 @@ paths:
       operationId: listDriveBackupFiles
       summary: List the user's encrypted backups stored in Google Drive
       description: |
-        Encrypted vaults only. Errors: `403 plain_mode_unsupported`,
-        `502 drive_unavailable`, `503 drive_not_configured`.
+        Encrypted vaults only. Errors: `502 drive_unavailable`,
+        `503 drive_not_configured`.
       responses:
         "200":
           description: Backups found in the user's Drive backup folder
@@ -4441,8 +4475,7 @@ paths:
       summary: Update the user's Google Drive backup settings
       description: |
         Encrypted vaults only. `retention_keep` must be 1..100. Errors:
-        `400`, `403 plain_mode_unsupported`, `409 drive_not_connected`,
-        `503 drive_not_configured`.
+        `400`, `409 drive_not_connected`, `503 drive_not_configured`.
       requestBody:
         required: true
         content:
@@ -4504,8 +4537,8 @@ paths:
         verifies the Drive metadata SHA-256/size and the `drive_backups` row,
         and only then deletes all pending server snapshots. Single-flight per
         user. Errors: `409 vault_locked`, `409 drive_not_configured`,
-        `409 drive_not_connected`, `409 plain_mode_unsupported`,
-        `409 no_pending_backup`, `502 upload_failed`, `502 verify_failed`.
+        `409 drive_not_connected`, `409 no_pending_backup`,
+        `502 upload_failed`, `502 verify_failed`.
         On 502 the server snapshots are kept.
       responses:
         "200":
@@ -4518,10 +4551,9 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "409":
           description: >-
-            Refused because of vault mode/lock, Drive configuration/link, or no
+            Refused because of vault lock, Drive configuration/link, or no
             pending snapshot (`vault_locked`, `drive_not_configured`,
-            `drive_not_connected`, `plain_mode_unsupported`,
-            `no_pending_backup`)
+            `drive_not_connected`, `no_pending_backup`)
           content:
             application/json:
               schema:
@@ -5298,10 +5330,11 @@ components:
 
     StorageMode:
       type: string
-      enum: [encrypted, plain]
+      enum: [encrypted]
       description: |
-        `encrypted` means client-generated vault and encryption at rest.
-        `plain` stores chat content unencrypted.
+        Always `encrypted`: client-generated vault and encryption at rest.
+        Plain storage mode has been removed; old clients sending `plain` get
+        `400 encrypted_required`.
 
     UserRole:
       type: string
@@ -5373,23 +5406,8 @@ components:
           type: string
           description: Base64 of a client-generated verifier value used by the server to check a submitted DEK.
 
-    PlainVault:
-      type: object
-      required: [version, mode]
-      properties:
-        version:
-          type: integer
-          const: 1
-        mode:
-          type: string
-          const: plain
-
     Vault:
-      oneOf:
-        - $ref: "#/components/schemas/EncryptedVault"
-        - $ref: "#/components/schemas/PlainVault"
-      discriminator:
-        propertyName: mode
+      $ref: "#/components/schemas/EncryptedVault"
 
     UsernameCheckRequest:
       type: object
@@ -5413,7 +5431,7 @@ components:
           description: False only when an explicit cap is set and user_count has reached max_users; true when unlimited.
     RegisterRequest:
       type: object
-      required: [username, password, storage_mode]
+      required: [username, password, storage_mode, vault]
       properties:
         username:
           type: string
@@ -5429,22 +5447,14 @@ components:
         storage_mode:
           $ref: "#/components/schemas/StorageMode"
         vault:
-          $ref: "#/components/schemas/Vault"
-      allOf:
-        - if:
-            properties:
-              storage_mode:
-                const: encrypted
-            required: [storage_mode]
-          then:
-            required: [vault]
-            properties:
-              vault:
-                $ref: "#/components/schemas/EncryptedVault"
+          $ref: "#/components/schemas/EncryptedVault"
+      description: |
+        Legacy clients sending `storage_mode: "plain"` or omitting/mismatching
+        the encrypted vault get `400 encrypted_required`.
 
     SetupRequest:
       type: object
-      required: [public_url, username, password, storage_mode]
+      required: [public_url, username, password, storage_mode, vault]
       properties:
         public_url:
           type: string
@@ -5470,18 +5480,23 @@ components:
         storage_mode:
           $ref: "#/components/schemas/StorageMode"
         vault:
-          $ref: "#/components/schemas/Vault"
-      allOf:
-        - if:
-            properties:
-              storage_mode:
-                const: encrypted
-            required: [storage_mode]
-          then:
-            required: [vault]
-            properties:
-              vault:
-                $ref: "#/components/schemas/EncryptedVault"
+          $ref: "#/components/schemas/EncryptedVault"
+
+    MigrateStorageRequest:
+      type: object
+      required: [username, password, storage_mode, vault, dek_b64]
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+        storage_mode:
+          $ref: "#/components/schemas/StorageMode"
+        vault:
+          $ref: "#/components/schemas/EncryptedVault"
+        dek_b64:
+          type: string
+          description: Base64 of the raw 32-byte DEK matching the vault verifier.
 
     LoginRequest:
       type: object
@@ -5557,7 +5572,7 @@ components:
           format: date-time
         locked:
           type: boolean
-          description: Always false in plain mode.
+          description: True while the encrypted vault is locked (unlock required).
 
     Chat:
       type: object
@@ -7599,8 +7614,6 @@ components:
           type: boolean
           description: True when Drive is configured and connected and the vault is encrypted and unlocked.
         vault_locked:
-          type: boolean
-        plain_mode:
           type: boolean
 
     ServerBackupMoveResult:

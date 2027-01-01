@@ -1,58 +1,14 @@
 // Pure media helpers for clip pal's reply loop.
 //
-// Local chats store a media row in the same messages.db as the message and
-// keep the original bytes under <user root>/media/<media_id> (plain stores are
-// unencrypted). Everything here is pure and testable without a database
-// connection or filesystem access except the small path helper.
-
-import { dirname, join } from "node:path";
+// The assistant vault is encrypted and the agent reads decrypted rows/media
+// through the server's authenticated `/internal/agent/*` routes. Everything
+// here is pure and testable without a database or filesystem access.
 
 /** Maximum number of images sent to a vision model in one request. */
 export const MAX_VISION_IMAGES = 4;
 
 /** Maximum bytes of a single image sent to the model (5 MB). */
 export const MAX_VISION_IMAGE_BYTES = 5 * 1024 * 1024;
-
-// Same select shape as scripts/clip-pal-agent used before, extended with the
-// media row. Text-only rows and attachment rows (empty/missing caption) both
-// match; a non-text kind without a media_id is also picked up so a broken
-// attachment is answered honestly instead of silently skipped.
-const CONTENT_FILTER = `(
-    (m.text IS NOT NULL AND m.text != '')
-    OR m.media_id IS NOT NULL
-    OR (m.kind IS NOT NULL AND m.kind != 'text')
-  )`;
-
-export const CONTEXT_SQL = `
-  SELECT m.id AS id, m.direction AS direction, m.sender_name AS sender_name, m.text AS text,
-         m.kind AS kind, m.media_id AS media_id,
-         md.kind AS media_kind, md.mime_type AS media_mime_type,
-         md.file_name AS media_file_name, md.size_bytes AS media_size_bytes,
-         md.width AS media_width, md.height AS media_height,
-         md.duration_ms AS media_duration_ms
-  FROM messages m
-  LEFT JOIN media md ON md.id = m.media_id
-  WHERE m.chat_id = ? AND ${CONTENT_FILTER}
-  ORDER BY m.timestamp DESC, m.rowid DESC
-  LIMIT ?`;
-
-export const INCOMING_SQL = `
-  SELECT m.rowid AS rowid, m.id AS id, m.chat_id AS chat_id, m.text AS text,
-         m.kind AS kind, m.media_id AS media_id,
-         md.kind AS media_kind, md.mime_type AS media_mime_type,
-         md.file_name AS media_file_name, md.size_bytes AS media_size_bytes,
-         md.width AS media_width, md.height AS media_height,
-         md.duration_ms AS media_duration_ms,
-         m.timestamp AS timestamp, m.sender_name AS sender_name,
-         c.remote_id AS room
-  FROM messages m
-  JOIN chats c ON c.id = m.chat_id
-  LEFT JOIN media md ON md.id = m.media_id
-  WHERE m.rowid > ? AND m.direction = 'incoming'
-    AND ${CONTENT_FILTER}
-    AND c.remote_id LIKE 'ppipac:dm:%'
-  ORDER BY m.rowid ASC
-  LIMIT ?`;
 
 /** A media id is a server-generated UUID-ish safe path segment. */
 export function isValidMediaId(mediaId) {
@@ -65,12 +21,12 @@ export function isValidMediaId(mediaId) {
 }
 
 /**
- * Stored file path for one attachment: <db dir>/media/<media_id>.
- * Returns null for an invalid id so a malformed row can never escape the dir.
+ * Internal server route for one attachment's decrypted bytes.
+ * Returns null for an invalid id.
  */
-export function mediaFilePath(dbPath, mediaId) {
-  if (!dbPath || !isValidMediaId(mediaId)) return null;
-  return join(dirname(String(dbPath)), "media", mediaId);
+export function mediaApiPath(mediaId) {
+  if (!isValidMediaId(mediaId)) return null;
+  return `/internal/agent/clip-pal/media/${mediaId}`;
 }
 
 /** Normalize server/media kinds into image | video | audio | file. */
@@ -91,8 +47,8 @@ function toNumber(value) {
 }
 
 /**
- * Build attachment descriptors from one joined message row (INCOMING_SQL or
- * CONTEXT_SQL columns). Pure: it never touches the filesystem.
+ * Build attachment descriptors from one joined message row returned by the
+ * internal assistant API. Pure: it never touches the filesystem.
  */
 export function attachmentsFromRow(row) {
   if (!row || typeof row !== "object") return [];

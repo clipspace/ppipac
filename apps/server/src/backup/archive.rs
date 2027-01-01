@@ -64,7 +64,7 @@ use uuid::Uuid;
 use crate::config::Config;
 use crate::crypto::{self, UserKey};
 use crate::error::AppError;
-use crate::models::{now, StorageMode, Vault};
+use crate::models::{now, Vault};
 use crate::storage::{self, UserPaths};
 
 pub const ARCHIVE_MAGIC: &[u8; 8] = b"PPIPACBK";
@@ -180,12 +180,6 @@ pub async fn build_archive_file(
     user: &crate::models::User,
     key: &UserKey,
 ) -> Result<TempArchive, AppError> {
-    if !matches!(user.storage_mode, StorageMode::Encrypted) {
-        return Err(AppError::forbidden_code(
-            "plain_mode_unsupported",
-            "Drive backups are only available for encrypted vaults",
-        ));
-    }
     let paths = UserPaths::new(&config.data_dir, &user.username)
         .map_err(|error| AppError::internal(format_args!("invalid user path: {error}")))?;
     let vault = storage::read_vault(&paths)?;
@@ -194,13 +188,7 @@ pub async fn build_archive_file(
         kdf,
         wrapped_dek_b64,
         ..
-    } = &vault
-    else {
-        return Err(AppError::forbidden_code(
-            "plain_mode_unsupported",
-            "Drive backups are only available for encrypted vaults",
-        ));
-    };
+    } = &vault;
     let kdf_value = serde_json::to_value(kdf)
         .map_err(|error| AppError::internal(format_args!("invalid vault kdf: {error}")))?;
     let created_at = now().to_rfc3339_opts(SecondsFormat::Millis, true);

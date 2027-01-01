@@ -11,6 +11,8 @@
  * media upload, view-once receive, 410 on the second view, owner reveal.
  */
 
+import { createHmac, randomBytes } from "node:crypto";
+
 const BASE = (process.env.PPIPAC_E2E_BASE ?? "http://127.0.0.1:18081").replace(/\/+$/, "");
 const API = `${BASE}/api/v1`;
 const INTERNAL = `${BASE}/internal`;
@@ -48,18 +50,49 @@ const PNG = Buffer.from(
 
 async function main() {
   const username = `e2e${Date.now().toString(36)}`;
+  const dek = randomBytes(32);
+  const vault = {
+    version: 1,
+    mode: "encrypted",
+    kdf: {
+      algo: "argon2id",
+      salt_b64: randomBytes(16).toString("base64"),
+      m_cost: 65536,
+      t_cost: 3,
+      p_cost: 1,
+    },
+    wrapped_dek_b64: randomBytes(72).toString("base64"),
+    verifier_b64: createHmac("sha256", dek)
+      .update(`ppipac:v1:verifier:${username}`)
+      .digest("base64"),
+  };
   const register = await jsonFetch(`${API}/auth/register`, {
     method: "POST",
-    body: { username, password: "correct horse battery", storage_mode: "plain" },
+    body: {
+      username,
+      password: "correct horse battery",
+      storage_mode: "encrypted",
+      vault,
+    },
   });
   assert(register.status === 201, `register returns 201 (${register.status})`);
   const token = register.body.token;
   const user = register.body.user;
   assert(typeof token === "string" && token.startsWith("pp_"), "register returns a session token");
+  assert(user.storage_mode === "encrypted", "account is encrypted");
 
-  const session = await jsonFetch(`${API}/auth/session`, { token });
+  let session = await jsonFetch(`${API}/auth/session`, { token });
   assert(session.status === 200 && session.body.user.username === username, "session restores");
-  assert(session.body.locked === false, "plain account is unlocked");
+  assert(session.body.locked === true, "encrypted account starts locked");
+
+  const unlock = await jsonFetch(`${API}/auth/unlock`, {
+    method: "POST",
+    token,
+    body: { dek_b64: dek.toString("base64") },
+  });
+  assert(unlock.status === 200, `vault unlocks (${unlock.status})`);
+  session = await jsonFetch(`${API}/auth/session`, { token });
+  assert(session.body.locked === false, "encrypted account is unlocked");
 
   const start = await jsonFetch(`${API}/whatsapp/session`, { method: "POST", token, body: {} });
   assert([200, 202].includes(start.status), `WhatsApp start accepted (${start.status})`);

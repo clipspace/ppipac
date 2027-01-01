@@ -57,7 +57,7 @@ use crate::config::Config;
 use crate::crypto;
 use crate::db::{DriveAccountRow, DriveBackupRow};
 use crate::error::AppError;
-use crate::models::{from_ms, now, now_ms, StorageMode, User};
+use crate::models::{from_ms, now, now_ms, User};
 use crate::state::AppState;
 use crate::storage::UserPaths;
 
@@ -266,17 +266,6 @@ pub fn router() -> Router<Arc<AppState>> {
         .merge(server_backup::router())
 }
 
-fn ensure_encrypted(user: &User) -> Result<(), AppError> {
-    if matches!(user.storage_mode, StorageMode::Encrypted) {
-        Ok(())
-    } else {
-        Err(AppError::forbidden_code(
-            "plain_mode_unsupported",
-            "Drive backups are only available for encrypted vaults",
-        ))
-    }
-}
-
 fn ensure_drive_configured(config: &Config) -> Result<(), AppError> {
     if config.drive_configured() {
         Ok(())
@@ -350,7 +339,6 @@ async fn get_status(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
 ) -> Result<Json<DriveBackupStatus>, AppError> {
-    ensure_encrypted(&session.user)?;
     Ok(Json(status_for(&state, session.user.id).await?))
 }
 
@@ -359,7 +347,6 @@ async fn connect(
     AuthUser(session): AuthUser,
     Json(input): Json<ConnectRequest>,
 ) -> Result<Json<ConnectResponse>, AppError> {
-    ensure_encrypted(&session.user)?;
     ensure_drive_configured(&state.config)?;
     ensure_not_disconnecting(&state, session.user.id).await?;
     let return_to = validate_return_to(&state.config, input.return_to.as_deref())?;
@@ -413,7 +400,6 @@ async fn callback(
             "invalid or expired OAuth state",
         ));
     };
-    ensure_encrypted(&user)?;
 
     if query.error.is_some() {
         return redirect_response(&state.config, &row.return_to, "error", Some("oauth_denied"));
@@ -536,7 +522,6 @@ async fn disconnect(
     AuthUser(session): AuthUser,
     body: Bytes,
 ) -> Result<Json<DriveBackupStatus>, AppError> {
-    ensure_encrypted(&session.user)?;
     ensure_drive_configured(&state.config)?;
     let input: DisconnectRequest = if body.iter().all(u8::is_ascii_whitespace) {
         DisconnectRequest::default()
@@ -597,7 +582,6 @@ async fn ensure_not_disconnecting(state: &AppState, user_id: Uuid) -> Result<(),
 
 /// Common checks of the endpoints that steer the media backup.
 async fn linked_user(state: &AppState, user: &User) -> Result<Uuid, AppError> {
-    ensure_encrypted(user)?;
     ensure_drive_configured(&state.config)?;
     if state.db.get_drive_account(user.id).await?.is_none() {
         return Err(AppError::conflict_code(
@@ -659,7 +643,6 @@ async fn media_errors(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
 ) -> Result<Json<MediaErrorList>, AppError> {
-    ensure_encrypted(&session.user)?;
     let user_id = session.user.id;
     let errors = if state.db.get_drive_account(user_id).await?.is_some() {
         state.db.drive_media_errors(user_id, 100).await?
@@ -683,7 +666,6 @@ async fn dismiss_prompt(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
 ) -> Result<Json<DriveBackupStatus>, AppError> {
-    ensure_encrypted(&session.user)?;
     state.db.dismiss_drive_prompt(session.user.id).await?;
     Ok(Json(status_for(&state, session.user.id).await?))
 }
@@ -693,7 +675,6 @@ async fn patch_settings(
     AuthUser(session): AuthUser,
     Json(input): Json<DriveSettingsPatch>,
 ) -> Result<Json<DriveBackupStatus>, AppError> {
-    ensure_encrypted(&session.user)?;
     ensure_drive_configured(&state.config)?;
     if let Some(keep) = input.retention_keep {
         if !(1..=MAX_RETENTION_KEEP).contains(&keep) {
@@ -734,7 +715,6 @@ async fn run_backup(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
 ) -> Result<(StatusCode, Json<DriveBackupStatus>), AppError> {
-    ensure_encrypted(&session.user)?;
     ensure_drive_configured(&state.config)?;
     let account = state
         .db
@@ -767,7 +747,6 @@ async fn list_backups(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
 ) -> Result<Json<DriveBackupList>, AppError> {
-    ensure_encrypted(&session.user)?;
     ensure_drive_configured(&state.config)?;
     let Some(account) = state.db.get_drive_account(session.user.id).await? else {
         return Ok(Json(DriveBackupList {
@@ -988,9 +967,6 @@ pub async fn tick(state: &AppState, now_ms: i64) -> Result<(), AppError> {
         let Some(user) = state.db.find_user_by_id(account.user_id).await? else {
             continue;
         };
-        if !matches!(user.storage_mode, StorageMode::Encrypted) {
-            continue;
-        }
         let Ok(paths) = UserPaths::new(&state.config.data_dir, &user.username) else {
             continue;
         };

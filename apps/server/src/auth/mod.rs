@@ -18,6 +18,7 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use chrono::{DateTime, Utc};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::sync::{broadcast, Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use url::Url;
 use uuid::Uuid;
@@ -26,7 +27,7 @@ use crate::config::Config;
 use crate::crypto::{self, UserKey};
 use crate::db::Database;
 use crate::error::AppError;
-use crate::models::{now, now_ms, InstanceSettings, StorageMode, User, UserRole, Vault};
+use crate::models::{now, now_ms, InstanceSettings, User, UserRole, Vault};
 use crate::storage::{self, UserPaths};
 
 const TOKEN_PREFIX: &str = "pp_";
@@ -140,6 +141,36 @@ impl UnlockRegistry {
                 dek,
                 last_used: Instant::now(),
                 idle_timeout: Some(self.idle_timeout),
+            },
+        );
+        let _ = self.events.send(UnlockEvent::Unlocked(user_id));
+    }
+
+    /// Test helper: insert a live key without broadcasting an unlock event.
+    /// Tests that create plain-mode-equivalent fixtures use this so async
+    /// unlock listeners do not race with direct storage inserts.
+    #[cfg(test)]
+    pub fn unlock_silent(&self, user_id: Uuid, dek: UserKey) {
+        self.write().insert(
+            user_id,
+            UnlockedKey {
+                dek,
+                last_used: Instant::now(),
+                idle_timeout: Some(self.idle_timeout),
+            },
+        );
+    }
+
+    /// Unlock an internal server-managed vault (the assistant) without an idle
+    /// timeout. The key stays in memory for this process lifetime; only a
+    /// shutdown/restart locks it.
+    pub fn unlock_permanent(&self, user_id: Uuid, dek: UserKey) {
+        self.write().insert(
+            user_id,
+            UnlockedKey {
+                dek,
+                last_used: Instant::now(),
+                idle_timeout: None,
             },
         );
         let _ = self.events.send(UnlockEvent::Unlocked(user_id));
@@ -382,9 +413,11 @@ impl RateLimiter {
 pub struct RegisterInput {
     pub username: String,
     pub password: String,
-    pub storage_mode: StorageMode,
+    /// Kept for old clients; only the literal `"encrypted"` is accepted.
     #[serde(default)]
-    pub vault: Option<Vault>,
+    pub storage_mode: Option<String>,
+    #[serde(default)]
+    pub vault: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -416,9 +449,25 @@ pub struct SetupInput {
     pub max_users: Option<u32>,
     pub username: String,
     pub password: String,
-    pub storage_mode: StorageMode,
+    /// Kept for old clients; only the literal `"encrypted"` is accepted.
     #[serde(default)]
-    pub vault: Option<Vault>,
+    pub storage_mode: Option<String>,
+    #[serde(default)]
+    pub vault: Option<Value>,
+}
+
+/// Body of `POST /auth/migrate-storage`: convert a legacy plain account by
+/// supplying a new encrypted vault and the raw DEK (proved against the vault's
+/// verifier). Only legacy plain rows are accepted.
+#[derive(Debug, Deserialize)]
+pub struct MigrateStorageInput {
+    pub username: String,
+    pub password: String,
+    #[serde(default)]
+    pub storage_mode: Option<String>,
+    #[serde(default)]
+    pub vault: Option<Value>,
+    pub dek_b64: String,
 }
 
 /// Body of `POST /auth/password`.
@@ -431,7 +480,7 @@ pub struct ChangePasswordInput {
     pub current_password: String,
     pub new_password: String,
     #[serde(default)]
-    pub vault: Option<Vault>,
+    pub vault: Option<Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -470,7 +519,6 @@ enum UnlockFailure {
     RateLimited,
     BadBase64,
     WrongLength,
-    NotEncrypted,
     VaultReadFailed,
     InvalidStoredVerifier,
     VerifierMismatch,
@@ -483,7 +531,6 @@ impl UnlockFailure {
             Self::RateLimited => "rate_limited",
             Self::BadBase64 => "bad_base64",
             Self::WrongLength => "wrong_length",
-            Self::NotEncrypted => "not_encrypted",
             Self::VaultReadFailed => "vault_read_failed",
             Self::InvalidStoredVerifier => "invalid_stored_verifier",
             Self::VerifierMismatch => "verifier_mismatch",
@@ -725,7 +772,7 @@ impl AuthService {
         input: RegisterInput,
         role: UserRole,
     ) -> Result<AuthResponse, AppError> {
-        let vault = validate_vault(input.storage_mode, input.vault)?;
+        let vault = validate_vault(input.storage_mode.as_deref(), input.vault)?;
 
         // Refuse a taken name before paying for Argon2. The insert below is
         // still the authority: this only avoids a pointless hash on the
@@ -745,13 +792,7 @@ impl AuthService {
 
         let user = self
             .db
-            .create_user(
-                &input.username,
-                &password_hash,
-                input.storage_mode,
-                role,
-                now_ms(),
-            )
+            .create_user(&input.username, &password_hash, role, now_ms())
             .await?;
 
         // Seed the server-wide idle policy as this account's initial choice.
@@ -802,6 +843,82 @@ impl AuthService {
         Ok(AuthResponse { user, token })
     }
 
+    /// One-time migration of a legacy plain account to a client-supplied
+    /// encrypted vault and DEK. The caller proves the account password and
+    /// the DEK (via the vault verifier); the server then encrypts all existing
+    /// plaintext data with that DEK. Idempotent if interrupted after the vault
+    /// was written but before the flag was cleared.
+    pub async fn migrate_storage(&self, input: MigrateStorageInput) -> Result<(), AppError> {
+        if !self.limiter.check(&format!("login:{}", input.username)) {
+            return Err(AppError::too_many_requests(
+                "too many attempts; try again in a minute",
+            ));
+        }
+        let Some((user, password_hash)) = self.db.find_user_credentials(&input.username).await?
+        else {
+            return Err(AppError::unauthorized("invalid username or password"));
+        };
+        if !verify_password(&input.password, &password_hash) {
+            return Err(AppError::unauthorized("invalid username or password"));
+        }
+        if !self.db.is_legacy_plain(user.id).await? {
+            return Err(AppError::conflict_code(
+                "already_encrypted",
+                "this account is already encrypted",
+            ));
+        }
+        let vault = validate_vault(input.storage_mode.as_deref(), input.vault)?;
+        let Vault::Encrypted { verifier_b64, .. } = &vault;
+        let bytes = crypto::b64_decode(&input.dek_b64)
+            .map_err(|_| AppError::bad_request("dek_b64 is not valid base64"))?;
+        let key = UserKey::from_slice(&bytes)
+            .map_err(|_| AppError::bad_request("DEK must be exactly 32 bytes"))?;
+        let expected = crypto::b64_decode(verifier_b64)
+            .map_err(|_| AppError::internal("vault verifier is not valid base64"))?;
+        let actual = crypto::verifier(&key, &user.username);
+        if !crypto::constant_time_eq(&actual, &expected) {
+            return Err(AppError::bad_request("the vault does not match the DEK"));
+        }
+        let paths = UserPaths::new(&self.config.data_dir, &user.username)
+            .map_err(|error| AppError::internal(format_args!("invalid user path: {error}")))?;
+        let existing_vault = storage::read_vault(&paths).ok();
+        if let Some(Vault::Encrypted {
+            verifier_b64: existing_verifier,
+            ..
+        }) = existing_vault
+        {
+            let same = crypto::b64_decode(&existing_verifier)
+                .ok()
+                .is_some_and(|existing| crypto::constant_time_eq(&existing, &expected));
+            if !same {
+                return Err(AppError::conflict_code(
+                    "vault_mismatch",
+                    "a different migration vault was already written; retry with the same key",
+                ));
+            }
+        } else {
+            storage::write_vault(&paths, &vault)?;
+        }
+        let accounts = self.db.list_bridge_accounts(user.id).await?;
+        let sources: HashMap<Uuid, crate::models::Source> = accounts
+            .into_iter()
+            .map(|account| (account.id, account.source))
+            .collect();
+        crate::storage::migrate_legacy_plaintext_storage(
+            &self.config.data_dir,
+            &user.username,
+            user.id,
+            &key,
+            &sources,
+        )
+        .await?;
+        self.db
+            .migrate_legacy_plain_fields(user.id, &user.username, &key)
+            .await?;
+        self.db.clear_legacy_plain(user.id).await?;
+        Ok(())
+    }
+
     pub async fn login(&self, input: LoginInput) -> Result<LoginResponse, AppError> {
         if !self.limiter.check(&format!("login:{}", input.username)) {
             tracing::warn!(status = 429, reason = "rate_limited", "login failed");
@@ -820,6 +937,13 @@ impl AuthService {
             return Err(AppError::unauthorized("invalid username or password"));
         }
 
+        if self.db.is_legacy_plain(user.id).await? {
+            tracing::warn!(status = 403, reason = "plain_migration_required", user = %user.username, "login failed");
+            return Err(AppError::forbidden_code(
+                "plain_migration_required",
+                "this account still has legacy plain storage; migrate it to an encrypted vault before signing in",
+            ));
+        }
         let paths = UserPaths::new(&self.config.data_dir, &user.username)
             .map_err(|error| AppError::internal(format_args!("invalid user path: {error}")))?;
         let vault = storage::read_vault(&paths).map_err(|error| {
@@ -911,7 +1035,8 @@ impl AuthService {
             storage::read_vault(&paths)?,
             Vault::Encrypted { kdf, .. } if kdf.kek_source.as_deref() == Some("password")
         );
-        let rewrap = match (password_wraps_vault, input.vault) {
+        let parsed_vault = input.vault.map(parse_vault).transpose()?;
+        let rewrap = match (password_wraps_vault, parsed_vault) {
             (true, Some(vault)) => Some(self.check_rewrap(user, vault)?),
             (true, None) => {
                 return Err(AppError::bad_request_code(
@@ -963,7 +1088,7 @@ impl AuthService {
         if !self.unlocks.is_unlocked(user.id) {
             return Err(AppError::locked("unlock the vault before replacing it"));
         }
-        let next = validate_vault(user.storage_mode, Some(vault))?;
+        let next = validate_encrypted_vault(vault)?;
         let paths = UserPaths::new(&self.config.data_dir, &user.username)
             .map_err(|error| AppError::internal(format_args!("invalid user path: {error}")))?;
         let stored = storage::read_vault(&paths)?;
@@ -979,12 +1104,7 @@ impl AuthService {
                 kdf: stored_kdf,
                 ..
             },
-        ) = (&next, &stored)
-        else {
-            return Err(AppError::bad_request(
-                "only an encrypted vault can be re-wrapped",
-            ));
-        };
+        ) = (&next, &stored);
         if next_verifier != stored_verifier {
             return Err(AppError::bad_request("the new vault wraps a different key"));
         }
@@ -1012,6 +1132,12 @@ impl AuthService {
         if expires_at <= Utc::now() {
             self.db.delete_session(&token_hash).await.ok();
             return Err(AppError::unauthorized("invalid or expired session"));
+        }
+        if self.db.is_legacy_plain(user.id).await? {
+            return Err(AppError::forbidden_code(
+                "plain_migration_required",
+                "this account still has legacy plain storage; migrate it to an encrypted vault before continuing",
+            ));
         }
         self.db.touch_session(&token_hash, now_ms()).await?;
         Ok(ValidSession {
@@ -1085,12 +1211,7 @@ impl AuthService {
         })?;
         let vault =
             storage::read_vault(&paths).map_err(|error| (UnlockFailure::VaultReadFailed, error))?;
-        let Vault::Encrypted { verifier_b64, .. } = vault else {
-            return Err((
-                UnlockFailure::NotEncrypted,
-                AppError::bad_request("this account is not encrypted"),
-            ));
-        };
+        let Vault::Encrypted { verifier_b64, .. } = vault;
         let expected = crypto::b64_decode(&verifier_b64).map_err(|_| {
             (
                 UnlockFailure::InvalidStoredVerifier,
@@ -1126,23 +1247,14 @@ impl AuthService {
     }
 
     pub fn is_locked(&self, user: &User) -> bool {
-        match user.storage_mode {
-            StorageMode::Plain => false,
-            StorageMode::Encrypted => !self.unlocks.is_unlocked(user.id),
-        }
+        !self.unlocks.is_unlocked(user.id)
     }
 
     /// Return the user's DEK, or 423 when the vault is locked.
     pub fn key_for(&self, user: &User) -> Result<UserKey, AppError> {
-        match user.storage_mode {
-            StorageMode::Plain => Err(AppError::bad_request(
-                "this account stores data without encryption",
-            )),
-            StorageMode::Encrypted => self
-                .unlocks
-                .key(user.id)
-                .ok_or_else(|| AppError::locked("vault is locked; unlock to continue")),
-        }
+        self.unlocks
+            .key(user.id)
+            .ok_or_else(|| AppError::locked("vault is locked; unlock to continue"))
     }
 }
 
@@ -1225,68 +1337,81 @@ fn registration_closed() -> AppError {
     )
 }
 
-pub(crate) fn validate_vault(mode: StorageMode, vault: Option<Vault>) -> Result<Vault, AppError> {
-    match mode {
-        StorageMode::Plain => match vault {
-            None | Some(Vault::Plain { version: 1 }) => Ok(Vault::plain()),
-            Some(_) => Err(AppError::bad_request(
-                "plain storage cannot have an encrypted vault",
-            )),
-        },
-        StorageMode::Encrypted => {
-            let Some(Vault::Encrypted {
-                version,
-                kdf,
-                wrapped_dek_b64,
-                verifier_b64,
-            }) = vault
-            else {
-                return Err(AppError::bad_request(
-                    "encrypted storage requires an encrypted vault",
-                ));
-            };
-            if version != 1 {
-                return Err(AppError::bad_request("unsupported vault version"));
-            }
-            if kdf.algo != "argon2id" {
-                return Err(AppError::bad_request("vault KDF must be argon2id"));
-            }
-            if let Some(source) = kdf.kek_source.as_deref() {
-                if source != "pin" && source != "password" {
-                    return Err(AppError::bad_request("vault KDF source is not supported"));
-                }
-            }
-            let salt = crypto::b64_decode(&kdf.salt_b64)
-                .map_err(|_| AppError::bad_request("vault salt is not valid base64"))?;
-            if salt.len() != SALT_LEN {
-                return Err(AppError::bad_request("vault salt must be 16 bytes"));
-            }
-            if !(8_192..=1_048_576).contains(&kdf.m_cost)
-                || !(1..=10).contains(&kdf.t_cost)
-                || !(1..=4).contains(&kdf.p_cost)
-            {
-                return Err(AppError::bad_request(
-                    "vault KDF parameters are out of range",
-                ));
-            }
-            let wrapped = crypto::b64_decode(&wrapped_dek_b64)
-                .map_err(|_| AppError::bad_request("wrapped DEK is not valid base64"))?;
-            if wrapped.len() < WRAPPED_DEK_MIN {
-                return Err(AppError::bad_request("wrapped DEK is too short"));
-            }
-            let verifier = crypto::b64_decode(&verifier_b64)
-                .map_err(|_| AppError::bad_request("vault verifier is not valid base64"))?;
-            if verifier.len() != VERIFIER_LEN {
-                return Err(AppError::bad_request("vault verifier must be 32 bytes"));
-            }
-            Ok(Vault::Encrypted {
-                version,
-                kdf,
-                wrapped_dek_b64,
-                verifier_b64,
-            })
+pub(crate) fn parse_vault(value: Value) -> Result<Vault, AppError> {
+    if value.get("mode").and_then(Value::as_str) != Some("encrypted") {
+        return Err(AppError::bad_request_code(
+            "encrypted_required",
+            "encrypted storage is required; plain storage mode has been removed",
+        ));
+    }
+    let vault: Vault = serde_json::from_value(value)
+        .map_err(|error| AppError::bad_request(format!("invalid encrypted vault: {error}")))?;
+    validate_encrypted_vault(vault)
+}
+
+pub(crate) fn validate_encrypted_vault(vault: Vault) -> Result<Vault, AppError> {
+    let Vault::Encrypted {
+        version,
+        kdf,
+        wrapped_dek_b64,
+        verifier_b64,
+    } = vault;
+    if version != 1 {
+        return Err(AppError::bad_request("unsupported vault version"));
+    }
+    if kdf.algo != "argon2id" {
+        return Err(AppError::bad_request("vault KDF must be argon2id"));
+    }
+    if let Some(source) = kdf.kek_source.as_deref() {
+        if source != "pin" && source != "password" {
+            return Err(AppError::bad_request("vault KDF source is not supported"));
         }
     }
+    let salt = crypto::b64_decode(&kdf.salt_b64)
+        .map_err(|_| AppError::bad_request("vault salt is not valid base64"))?;
+    if salt.len() != SALT_LEN {
+        return Err(AppError::bad_request("vault salt must be 16 bytes"));
+    }
+    if !(8_192..=1_048_576).contains(&kdf.m_cost)
+        || !(1..=10).contains(&kdf.t_cost)
+        || !(1..=4).contains(&kdf.p_cost)
+    {
+        return Err(AppError::bad_request(
+            "vault KDF parameters are out of range",
+        ));
+    }
+    let wrapped = crypto::b64_decode(&wrapped_dek_b64)
+        .map_err(|_| AppError::bad_request("wrapped DEK is not valid base64"))?;
+    if wrapped.len() < WRAPPED_DEK_MIN {
+        return Err(AppError::bad_request("wrapped DEK is too short"));
+    }
+    let verifier = crypto::b64_decode(&verifier_b64)
+        .map_err(|_| AppError::bad_request("vault verifier is not valid base64"))?;
+    if verifier.len() != VERIFIER_LEN {
+        return Err(AppError::bad_request("vault verifier must be 32 bytes"));
+    }
+    Ok(Vault::Encrypted {
+        version,
+        kdf,
+        wrapped_dek_b64,
+        verifier_b64,
+    })
+}
+
+pub(crate) fn validate_vault(mode: Option<&str>, vault: Option<Value>) -> Result<Vault, AppError> {
+    if mode != Some("encrypted") {
+        return Err(AppError::bad_request_code(
+            "encrypted_required",
+            "encrypted storage is required; plain storage mode has been removed",
+        ));
+    }
+    let Some(vault) = vault else {
+        return Err(AppError::bad_request_code(
+            "encrypted_required",
+            "encrypted storage requires an encrypted vault",
+        ));
+    };
+    parse_vault(vault)
 }
 
 fn create_token() -> (String, [u8; 32]) {
@@ -1341,10 +1466,7 @@ mod tests {
             mut kdf,
             verifier_b64,
             ..
-        } = encrypted_vault(key, username)
-        else {
-            unreachable!("encrypted_vault builds an encrypted vault")
-        };
+        } = encrypted_vault(key, username);
         kdf.kek_source = Some("password".to_owned());
         Vault::Encrypted {
             version,
@@ -1364,11 +1486,42 @@ mod tests {
         service.validate_token(&login.token).await
     }
 
+    fn vault_json(vault: Vault) -> Value {
+        serde_json::to_value(vault).expect("vault json")
+    }
+
+    fn encrypted_register_input(username: &str, password: &str) -> RegisterInput {
+        let key = UserKey::generate();
+        RegisterInput {
+            username: username.to_owned(),
+            password: password.to_owned(),
+            storage_mode: Some("encrypted".to_owned()),
+            vault: Some(vault_json(encrypted_vault(&key, username))),
+        }
+    }
+
+    fn encrypted_setup_input(
+        public_url: &str,
+        max_users: Option<u32>,
+        username: &str,
+        password: &str,
+    ) -> SetupInput {
+        let key = UserKey::generate();
+        SetupInput {
+            public_url: public_url.to_owned(),
+            max_users,
+            username: username.to_owned(),
+            password: password.to_owned(),
+            storage_mode: Some("encrypted".to_owned()),
+            vault: Some(vault_json(encrypted_vault(&key, username))),
+        }
+    }
+
     fn change(current: &str, next: &str, vault: Option<Vault>) -> ChangePasswordInput {
         ChangePasswordInput {
             current_password: current.to_owned(),
             new_password: next.to_owned(),
-            vault,
+            vault: vault.map(vault_json),
         }
     }
 
@@ -1385,8 +1538,8 @@ mod tests {
             .register(RegisterInput {
                 username: "bob".to_owned(),
                 password: "correct horse".to_owned(),
-                storage_mode: StorageMode::Encrypted,
-                vault: Some(password_vault(&key, "bob", 1)),
+                storage_mode: Some("encrypted".to_owned()),
+                vault: Some(vault_json(password_vault(&key, "bob", 1))),
             })
             .await
             .expect("register");
@@ -1468,8 +1621,8 @@ mod tests {
             .register(RegisterInput {
                 username: "bob".to_owned(),
                 password: "correct horse".to_owned(),
-                storage_mode: StorageMode::Encrypted,
-                vault: Some(vault.clone()),
+                storage_mode: Some("encrypted".to_owned()),
+                vault: Some(vault_json(vault.clone())),
             })
             .await
             .expect("register");
@@ -1534,31 +1687,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plain_register_login_and_session() {
+    async fn plain_registration_is_rejected_and_legacy_login_requires_migration() {
         let (_dir, service) = service().await;
-        let response = service
-            .register(RegisterInput {
+        for input in [
+            RegisterInput {
                 username: "alice".to_owned(),
                 password: "correct horse".to_owned(),
-                storage_mode: StorageMode::Plain,
+                storage_mode: Some("plain".to_owned()),
                 vault: None,
-            })
-            .await
-            .expect("register");
-        assert_eq!(response.user.username, "alice");
-        assert_eq!(response.user.role, UserRole::Owner);
-
-        let login = service
-            .login(LoginInput {
+            },
+            RegisterInput {
                 username: "alice".to_owned(),
+                password: "correct horse".to_owned(),
+                storage_mode: Some("encrypted".to_owned()),
+                vault: Some(serde_json::json!({"version": 1, "mode": "plain"})),
+            },
+            RegisterInput {
+                username: "alice".to_owned(),
+                password: "correct horse".to_owned(),
+                storage_mode: None,
+                vault: None,
+            },
+        ] {
+            let error = service.register(input).await.expect_err("plain rejected");
+            assert_eq!(error.status(), axum::http::StatusCode::BAD_REQUEST);
+            assert_eq!(error.code(), "encrypted_required");
+        }
+        // A legacy plain row in an old database is blocked at login/session.
+        let hash = hash_password("correct horse").expect("hash");
+        service
+            .db
+            .insert_legacy_plain_user("legacy", &hash, UserRole::Owner, 1)
+            .await
+            .expect("legacy");
+        let error = service
+            .login(LoginInput {
+                username: "legacy".to_owned(),
                 password: "correct horse".to_owned(),
             })
             .await
-            .expect("login");
-        assert!(matches!(login.vault, Vault::Plain { .. }));
-
-        let session = service.validate_token(&login.token).await.expect("session");
-        assert!(!service.session_response(&session).locked);
+            .expect_err("legacy login blocked");
+        assert_eq!(error.code(), "plain_migration_required");
+        assert_eq!(error.status(), axum::http::StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
@@ -1570,8 +1740,8 @@ mod tests {
             .register(RegisterInput {
                 username: "bob".to_owned(),
                 password: "correct horse".to_owned(),
-                storage_mode: StorageMode::Encrypted,
-                vault: Some(vault),
+                storage_mode: Some("encrypted".to_owned()),
+                vault: Some(vault_json(vault)),
             })
             .await
             .expect("register");
@@ -1613,11 +1783,28 @@ mod tests {
         assert!(validate_username("../etc").is_err());
         assert!(validate_username("alice").is_ok());
         assert!(validate_password("short").is_err());
-        assert!(validate_vault(StorageMode::Encrypted, Some(Vault::plain())).is_err());
-        let key = UserKey::generate();
-        assert!(
-            validate_vault(StorageMode::Encrypted, Some(encrypted_vault(&key, "alice"))).is_ok()
+        let plain = validate_vault(
+            Some("encrypted"),
+            Some(serde_json::json!({"version": 1, "mode": "plain"})),
+        )
+        .expect_err("plain vault rejected");
+        assert_eq!(plain.code(), "encrypted_required");
+        assert_eq!(
+            validate_vault(Some("plain"), None)
+                .expect_err("plain")
+                .code(),
+            "encrypted_required"
         );
+        assert_eq!(
+            validate_vault(None, None).expect_err("missing").code(),
+            "encrypted_required"
+        );
+        let key = UserKey::generate();
+        assert!(validate_vault(
+            Some("encrypted"),
+            Some(vault_json(encrypted_vault(&key, "alice")))
+        )
+        .is_ok());
     }
 
     #[test]
@@ -1654,25 +1841,21 @@ mod tests {
     #[tokio::test]
     async fn setup_can_only_run_once() {
         let (_dir, service) = service().await;
-        let setup = SetupInput {
-            public_url: "https://chat.example.com".to_owned(),
-            max_users: Some(2),
-            username: "admin".to_owned(),
-            password: "correct horse".to_owned(),
-            storage_mode: StorageMode::Plain,
-            vault: None,
-        };
+        let setup = encrypted_setup_input(
+            "https://chat.example.com",
+            Some(2),
+            "admin",
+            "correct horse",
+        );
         let response = service.setup(setup).await.expect("setup");
         assert_eq!(response.user.role, UserRole::Owner);
 
-        let again = SetupInput {
-            public_url: "https://other.example.com".to_owned(),
-            max_users: Some(2),
-            username: "other".to_owned(),
-            password: "correct horse".to_owned(),
-            storage_mode: StorageMode::Plain,
-            vault: None,
-        };
+        let again = encrypted_setup_input(
+            "https://other.example.com",
+            Some(2),
+            "other",
+            "correct horse",
+        );
         let error = service.setup(again).await.expect_err("second setup");
         assert_eq!(error.code(), "already_setup");
     }
@@ -1681,24 +1864,17 @@ mod tests {
     async fn registration_stops_at_an_explicit_user_limit() {
         let (_dir, service) = service().await;
         service
-            .setup(SetupInput {
-                public_url: "https://chat.example.com".to_owned(),
-                max_users: Some(1),
-                username: "first".to_owned(),
-                password: "correct horse".to_owned(),
-                storage_mode: StorageMode::Plain,
-                vault: None,
-            })
+            .setup(encrypted_setup_input(
+                "https://chat.example.com",
+                Some(1),
+                "first",
+                "correct horse",
+            ))
             .await
             .expect("setup");
 
         let error = service
-            .register(RegisterInput {
-                username: "second".to_owned(),
-                password: "correct horse".to_owned(),
-                storage_mode: StorageMode::Plain,
-                vault: None,
-            })
+            .register(encrypted_register_input("second", "correct horse"))
             .await
             .expect_err("second registration");
         assert_eq!(error.code(), "registration_closed");
@@ -1708,14 +1884,12 @@ mod tests {
     async fn unlimited_users_by_default_and_when_setup_omits_the_limit() {
         let (_dir, service) = service().await;
         service
-            .setup(SetupInput {
-                public_url: "https://chat.example.com".to_owned(),
-                max_users: None,
-                username: "owner".to_owned(),
-                password: "correct horse".to_owned(),
-                storage_mode: StorageMode::Plain,
-                vault: None,
-            })
+            .setup(encrypted_setup_input(
+                "https://chat.example.com",
+                None,
+                "owner",
+                "correct horse",
+            ))
             .await
             .expect("setup");
         let instance = service.instance.read().await.clone();
@@ -1727,12 +1901,10 @@ mod tests {
         // the old hard cap of 1000 simulated accounts.
         for index in 0..5 {
             let response = service
-                .register(RegisterInput {
-                    username: format!("user{index}"),
-                    password: "correct horse".to_owned(),
-                    storage_mode: StorageMode::Plain,
-                    vault: None,
-                })
+                .register(encrypted_register_input(
+                    &format!("user{index}"),
+                    "correct horse",
+                ))
                 .await
                 .expect("registration");
             assert_eq!(response.user.role, UserRole::User);

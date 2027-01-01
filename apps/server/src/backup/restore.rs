@@ -46,13 +46,13 @@ use super::media::{authed, Clock, Ctx, PART_BYTES};
 use super::media_crypto::MediaKeys;
 use super::media_drive::{self, CallError, RemoteFile};
 use super::restore_store::{FileState, NewRestore, Phase, RestoreRow};
-use super::{ensure_drive_configured, ensure_encrypted, ensure_not_disconnecting};
+use super::{ensure_drive_configured, ensure_not_disconnecting};
 use crate::api::AuthUser;
 use crate::auth;
 use crate::crypto::{self, UserKey};
 use crate::db::{Database, DriveAccountRow};
 use crate::error::AppError;
-use crate::models::{from_ms, now_ms, Source, StorageMode, User, Vault};
+use crate::models::{from_ms, now_ms, Source, User, Vault};
 use crate::state::AppState;
 use crate::storage::{self, StorageManager, UserPaths};
 
@@ -246,7 +246,6 @@ async fn get_status(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
 ) -> Result<Json<Value>, AppError> {
-    ensure_encrypted(&session.user)?;
     let user_id = session.user.id;
     if let Some(restore) = state.db.active_restore(user_id).await? {
         if restore.phase != Phase::Files {
@@ -262,7 +261,6 @@ async fn cancel(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
 ) -> Result<Json<Value>, AppError> {
-    ensure_encrypted(&session.user)?;
     let user_id = session.user.id;
     let Some(restore) = state.db.active_restore(user_id).await? else {
         return Err(not_active());
@@ -318,7 +316,6 @@ fn not_active() -> AppError {
 /* ------------------------------------------------------------------------- */
 
 async fn linked_account(state: &AppState, user: &User) -> Result<DriveAccountRow, AppError> {
-    ensure_encrypted(user)?;
     ensure_drive_configured(&state.config)?;
     let account = state.db.get_drive_account(user.id).await?;
     let Some(account) = account.filter(DriveAccountRow::token_present) else {
@@ -566,7 +563,6 @@ fn kek_source(vault: &Vault) -> Option<&str> {
     match vault {
         // Vaults from before the field are opened with the PIN.
         Vault::Encrypted { kdf, .. } => Some(kdf.kek_source.as_deref().unwrap_or("pin")),
-        Vault::Plain { .. } => None,
     }
 }
 
@@ -585,7 +581,7 @@ async fn start(
     );
     let key = UserKey::from_slice(&bytes)
         .map_err(|_| AppError::bad_request("DEK must be exactly 32 bytes"))?;
-    let vault = auth::validate_vault(StorageMode::Encrypted, Some(input.vault))?;
+    let vault = auth::validate_encrypted_vault(input.vault)?;
     let paths = user_paths(&state, user)?;
     let current_vault = storage::read_vault(&paths)?;
     let verifies = matches!(&vault, Vault::Encrypted { verifier_b64, .. }

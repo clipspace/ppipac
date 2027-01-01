@@ -25,7 +25,7 @@ use crate::db::Database;
 use crate::error::AppError;
 use crate::models::{
     now, BridgeAccount, Capabilities, Chat, DeliveryStatus, Direction, Message, MessageKind,
-    NewMessage, NotificationLevel, Source, StorageMode, User,
+    NewMessage, NotificationLevel, Source, User,
 };
 use crate::rules::{self, Action, ActionSet, ConditionSet, MatchContext, Rule, RuleRunInsert};
 use crate::search::{SearchDocument, SearchIndexRegistry};
@@ -1039,20 +1039,14 @@ impl RuleEngine {
                 let Ok(Some(user)) = db.find_user_by_id(job.user_id).await else {
                     continue;
                 };
-                let key = match user.storage_mode {
-                    StorageMode::Plain => None,
-                    StorageMode::Encrypted => {
-                        let Some(key) = unlocks.key(user.id) else {
-                            let mut queue = engine.retry.lock().await;
-                            queue.push_front(job);
-                            drop(queue);
-                            tokio::time::sleep(RETRY_DELAY).await;
-                            continue;
-                        };
-                        Some(key)
-                    }
+                let Some(key) = unlocks.key(user.id) else {
+                    let mut queue = engine.retry.lock().await;
+                    queue.push_front(job);
+                    drop(queue);
+                    tokio::time::sleep(RETRY_DELAY).await;
+                    continue;
                 };
-                let Ok(storage) = storage.open(&user, key).await else {
+                let Ok(storage) = storage.open(&user, Some(key)).await else {
                     let mut queue = engine.retry.lock().await;
                     queue.push_front(job);
                     drop(queue);

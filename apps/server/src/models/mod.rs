@@ -366,7 +366,6 @@ impl Default for NotificationLevel {
 
 wire_enum!(StorageMode {
     Encrypted => "encrypted",
-    Plain => "plain",
 });
 
 wire_enum!(UserRole {
@@ -636,9 +635,10 @@ pub struct VaultKdf {
 
 /// Client-generated vault stored verbatim in `vault.json`.
 ///
-/// The server validates the shape but never sees the PIN or KEK. In encrypted
-/// mode it stores the wrapped DEK and the DEK verifier; in plain mode it stores
-/// only `{"version":1,"mode":"plain"}`.
+/// The server validates the shape but never sees the PIN or KEK. It stores the
+/// wrapped DEK and the DEK verifier. Plain storage mode has been removed; the
+/// enum intentionally has no plain variant so old input is rejected by
+/// `auth::validate_vault` with `encrypted_required`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum Vault {
@@ -648,28 +648,17 @@ pub enum Vault {
         wrapped_dek_b64: String,
         verifier_b64: String,
     },
-    Plain {
-        version: u32,
-    },
 }
 
 impl Vault {
     #[must_use]
-    pub const fn plain() -> Self {
-        Self::Plain { version: 1 }
-    }
-
-    #[must_use]
     pub const fn mode(&self) -> StorageMode {
-        match self {
-            Self::Encrypted { .. } => StorageMode::Encrypted,
-            Self::Plain { .. } => StorageMode::Plain,
-        }
+        StorageMode::Encrypted
     }
 
     #[must_use]
     pub const fn is_encrypted(&self) -> bool {
-        matches!(self, Self::Encrypted { .. })
+        true
     }
 }
 
@@ -2684,9 +2673,11 @@ mod tests {
 
     #[test]
     fn wire_enums_roundtrip() {
-        for mode in [StorageMode::Encrypted, StorageMode::Plain] {
-            assert_eq!(StorageMode::parse(mode.as_str()), Some(mode));
-        }
+        assert_eq!(
+            StorageMode::parse(StorageMode::Encrypted.as_str()),
+            Some(StorageMode::Encrypted)
+        );
+        assert_eq!(StorageMode::parse("plain"), None);
         for kind in [
             ChatKind::Direct,
             ChatKind::Group,
@@ -2932,9 +2923,7 @@ mod tests {
 
     #[test]
     fn vault_serializes_with_mode_tag() {
-        let plain = serde_json::to_value(Vault::plain()).expect("vault");
-        assert_eq!(plain["mode"], "plain");
-        assert_eq!(plain["version"], 1);
+        assert!(serde_json::from_str::<Vault>(r#"{"version":1,"mode":"plain"}"#).is_err());
 
         let vault = Vault::Encrypted {
             version: 1,

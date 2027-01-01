@@ -29,7 +29,8 @@ export type ErrorCode =
   | "not_implemented"
   | "bad_gateway"
   | "internal_error"
-  | "plain_mode_unsupported"
+  | "encrypted_required"
+  | "plain_migration_required"
   | "drive_not_configured"
   | "drive_not_connected"
   | "invalid_oauth_state"
@@ -193,7 +194,8 @@ export function isPreferencePending(key: PreferenceKey): boolean {
 /* Auth and vault                                                            */
 /* ------------------------------------------------------------------------- */
 
-export type StorageMode = "encrypted" | "plain";
+/** Storage is always encrypted; plain storage mode has been removed. */
+export type StorageMode = "encrypted";
 
 /** The first account on an instance is its owner. */
 export type UserRole = "owner" | "user";
@@ -258,20 +260,8 @@ export interface EncryptedVault {
   verifier_b64: string;
 }
 
-/** Plain mode stores content unencrypted and has no key material. */
-export interface PlainVault {
-  version: 1;
-  mode: "plain";
-}
-
-export type Vault = EncryptedVault | PlainVault;
-
-export interface RegisterRequestPlain {
-  username: string;
-  password: string;
-  storage_mode: "plain";
-  vault?: PlainVault;
-}
+/** The only vault format; plain vaults are rejected with `400 encrypted_required`. */
+export type Vault = EncryptedVault;
 
 export interface RegisterRequestEncrypted {
   username: string;
@@ -280,7 +270,7 @@ export interface RegisterRequestEncrypted {
   vault: EncryptedVault;
 }
 
-export type RegisterRequest = RegisterRequestPlain | RegisterRequestEncrypted;
+export type RegisterRequest = RegisterRequestEncrypted;
 
 /** Answer to the register form's "is this name free?" pre-check. */
 export interface UsernameCheckRequest {
@@ -309,11 +299,24 @@ interface SetupRequestBase {
 }
 
 /** First-run setup. The created account is the instance owner. */
-export type SetupRequest = SetupRequestBase &
-  (
-    | { storage_mode: "plain"; vault?: PlainVault }
-    | { storage_mode: "encrypted"; vault: EncryptedVault }
-  );
+export type SetupRequest = SetupRequestBase & {
+  storage_mode: "encrypted";
+  vault: EncryptedVault;
+};
+
+/**
+ * Body of `POST /auth/migrate-storage`: one-time conversion of a legacy plain
+ * account. The caller supplies a new encrypted vault and the raw DEK; only
+ * accounts flagged legacy plain are accepted, and the server encrypts existing
+ * plaintext storage with that DEK before clearing the flag.
+ */
+export interface MigrateStorageRequest {
+  username: string;
+  password: string;
+  storage_mode: "encrypted";
+  vault: EncryptedVault;
+  dek_b64: string;
+}
 
 export interface LoginRequest {
   username: string;
@@ -2374,8 +2377,7 @@ export interface WhatsAppContactsResponse {
  *
  * `GET /api/v1/backup/drive/status`, `POST /api/v1/backup/drive/disconnect`,
  * `POST /api/v1/backup/drive/run` (202), and
- * `PATCH /api/v1/backup/drive/settings`. Encrypted mode only; plain vaults
- * return `403 plain_mode_unsupported`.
+ * `PATCH /api/v1/backup/drive/settings`. Encrypted vaults only.
  */
 export interface DriveBackupStatus {
   /** True when the server has Google OAuth configured. */
@@ -2457,8 +2459,8 @@ export interface ServerBackupFile {
  * Response of `GET /api/v1/backup/server/status`.
  *
  * Legacy server snapshots must be moved to Google Drive or explicitly deleted;
- * no new server-side snapshots are created. `plain_mode` and `vault_locked`
- * report why `can_move` is false.
+ * no new server-side snapshots are created. `vault_locked` reports why
+ * `can_move` is false.
  */
 export interface ServerBackupStatus {
   pending: boolean;
@@ -2469,14 +2471,13 @@ export interface ServerBackupStatus {
   /** True when configured, connected, encrypted and unlocked. */
   can_move: boolean;
   vault_locked?: boolean;
-  plain_mode?: boolean;
 }
 
 /**
  * Response of `POST /api/v1/backup/server/move`.
  * Errors: `409 vault_locked`, `409 drive_not_configured`,
- * `409 drive_not_connected`, `409 plain_mode_unsupported`,
- * `409 no_pending_backup`, `502 upload_failed`, `502 verify_failed`.
+ * `409 drive_not_connected`, `409 no_pending_backup`,
+ * `502 upload_failed`, `502 verify_failed`.
  * Server snapshots are deleted only after a fresh Drive archive is verified.
  */
 export interface ServerBackupMoveResult {

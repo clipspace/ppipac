@@ -1,13 +1,14 @@
 #!/usr/bin/env node
-// clip pal's reply loop: watch the assistant's plaintext inbox, answer each new
+// clip pal's reply loop: watch the assistant's encrypted inbox, answer each new
 // DM message with the model chain, and post the answer back as clip pal.
 //
 // Why the plumbing looks like this:
-// - Storage: messages.db is polled read-only (SQLite `mode=ro`, WAL-safe).
-//   Node 20 has no SQLite driver and the repo's only one, expo-sqlite, is a
-//   native mobile module, so the query runs through python3's stdlib sqlite3,
-//   which scripts/licenses.py already relies on. Nothing here ever writes the
-//   database; replies go through the server's agent-notify endpoint.
+// - Storage: clip pal is a normal encrypted vault. The agent polls the
+//   loopback server's authenticated `/internal/agent/*` routes (same
+//   AGENT_TOKEN as agent-notify) for decrypted rows and media bytes; it never
+//   reads messages.db or media files directly. The server must be running and
+//   has the assistant vault unlocked internally at startup. Replies go through
+//   the server's agent-notify endpoint.
 // - Model: scripts/lib/clip-pal-model.mjs reads opencode's own provider
 //   config and credential store at runtime and calls the provider APIs
 //   directly, with the same primary model and fallback chain as the
@@ -19,10 +20,10 @@
 // Usage:
 //   node scripts/clip-pal-agent.mjs            # poll forever
 //   node scripts/clip-pal-agent.mjs --once     # one batch, then exit
-//   node scripts/clip-pal-agent.mjs --dry-run --once --db /tmp/fake.db
+//   node scripts/clip-pal-agent.mjs --dry-run --once
 //
-// --dry-run queries the database and prints what it would answer, but starts
-// no model call, posts nothing and never advances the cursor.
+// --dry-run queries the server and prints what it would answer, but starts no
+// model call, posts nothing and never advances the cursor.
 //
 // Coder mode: a DM classified as an explicit change request (see
 // scripts/lib/clip-pal-coder.mjs#classifyMessage) runs
@@ -43,13 +44,10 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import {
-  copyFileSync,
-  existsSync,
   mkdirSync,
   readFileSync,
   renameSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -59,18 +57,21 @@ import { fileURLToPath } from "node:url";
 import {
   loadModelChains,
   runChain,
-  sqliteQuery,
   visionCapableModels,
 } from "./lib/clip-pal-model.mjs";
 import {
-  CONTEXT_SQL,
-  INCOMING_SQL,
   MAX_VISION_IMAGE_BYTES,
   MAX_VISION_IMAGES,
-  mediaFilePath,
   parseImageHeader,
   parseMessageRow,
 } from "./lib/clip-pal-media.mjs";
+import {
+  fetchContext,
+  fetchGenZ,
+  fetchIncoming,
+  fetchMediaBytes,
+  fetchUsers,
+} from "./lib/clip-pal-server.mjs";
 import {
   ackText,
   buildClaudePrompt,
@@ -112,8 +113,6 @@ function parseArgs(argv) {
     once: false,
     dryRun: false,
     intervalMs: 5000,
-    db: join(repoRoot, "data/users/clippal/messages.db"),
-    serverDb: join(repoRoot, "data/server.db"),
     cursor: join(repoRoot, ".run/clip-pal-agent.json"),
     researchState:
       process.env.CLIP_PAL_RESEARCH_STATE ||
@@ -140,8 +139,6 @@ function parseArgs(argv) {
     "--coder-timeout": (value) => (options.coderTimeoutMs = value),
   };
   const paths = {
-    "--db": "db",
-    "--server-db": "serverDb",
     "--cursor": "cursor",
     "--research-state": "researchState",
   };
@@ -236,25 +233,16 @@ function saveCursor(path, cursor) {
 /* Prompt and reply                                                          */
 /* ------------------------------------------------------------------------- */
 
-const GEN_Z_SQL = `
-  SELECT p.value AS value
-  FROM user_preferences p JOIN users u ON u.id = p.user_id
-  WHERE u.username = ? AND p.key = ?
-  LIMIT 1`;
-
 /**
  * Read the recipient's Gen Z mode fresh for every message, so toggling it in
  * Settings changes the next reply without restarting the worker. Missing row,
- * unknown user or a locked/absent db means off.
+ * unknown user or an unreachable server means off.
  */
-function genZForUser(options, target) {
+async function genZForUser(target) {
   if (!target) return false;
   try {
-    const rows = sqliteQuery(options.serverDb, GEN_Z_SQL, [
-      target,
-      GEN_Z_PREFERENCE_KEY,
-    ]);
-    return genZEnabledFromRows(rows);
+    const { token, baseUrl } = typingTarget();
+    return await fetchGenZ({ baseUrl, token, username: target });
   } catch (error) {
     log(`gen z preference lookup failed, using normal tone: ${error.message}`);
     return false;
@@ -353,56 +341,64 @@ function postReply(options, target, key, reply) {
 }
 
 /**
- * Resolve one message's attachments against the vault's plain media directory.
- * Images within the per-message cap are read and checked by header; anything
- * missing, corrupt, too large or over the cap stays metadata-only and gets an
- * honest note in the prompt instead of an invented description.
+ * Resolve one message's attachments through the server's encrypted media
+ * endpoint. Images within the per-message cap are read and checked by header;
+ * anything missing, corrupt, too large or over the cap stays metadata-only and
+ * gets an honest note in the prompt instead of an invented description.
  */
-function resolveAttachments(dbPath, message, { maxImageBytes = MAX_VISION_IMAGE_BYTES } = {}) {
+async function resolveAttachments(message, { maxImageBytes = MAX_VISION_IMAGE_BYTES } = {}) {
   let imageCount = 0;
-  return (message.attachments || []).map((attachment) => {
-    const resolved = { ...attachment, sentToModel: false };
-    if (attachment.kind !== "image") return resolved;
+  const { token, baseUrl } = typingTarget();
+  const resolved = [];
+  for (const attachment of message.attachments || []) {
+    const item = { ...attachment, sentToModel: false };
+    if (attachment.kind !== "image") {
+      resolved.push(item);
+      continue;
+    }
     imageCount += 1;
     if (imageCount > MAX_VISION_IMAGES) {
-      resolved.status = "skipped";
-      return resolved;
-    }
-    const path = mediaFilePath(dbPath, attachment.mediaId);
-    if (!path || !existsSync(path)) {
-      resolved.status = "missing";
-      return resolved;
+      item.status = "skipped";
+      resolved.push(item);
+      continue;
     }
     try {
-      const stat = statSync(path);
-      if (!stat.isFile()) {
-        resolved.status = "missing";
-        return resolved;
+      const bytes = await fetchMediaBytes({
+        baseUrl,
+        token,
+        mediaId: attachment.mediaId,
+      });
+      if (!bytes) {
+        item.status = "missing";
+        resolved.push(item);
+        continue;
       }
-      if (stat.size > maxImageBytes) {
-        resolved.status = "too_large";
-        resolved.limit = maxImageBytes;
-        resolved.sizeBytes = attachment.sizeBytes ?? stat.size;
-        return resolved;
+      if (bytes.length > maxImageBytes) {
+        item.status = "too_large";
+        item.limit = maxImageBytes;
+        item.sizeBytes = attachment.sizeBytes ?? bytes.length;
+        resolved.push(item);
+        continue;
       }
-      const bytes = readFileSync(path);
       const header = parseImageHeader(bytes);
       if (!header) {
-        resolved.status = "corrupt";
-        return resolved;
+        item.status = "corrupt";
+        resolved.push(item);
+        continue;
       }
-      resolved.status = "ok";
-      resolved.sentToModel = true;
-      resolved.bytes = bytes;
-      resolved.sizeBytes = stat.size;
-      resolved.mimeType = header.mime;
-      resolved.width = header.width;
-      resolved.height = header.height;
+      item.status = "ok";
+      item.sentToModel = true;
+      item.bytes = bytes;
+      item.sizeBytes = bytes.length;
+      item.mimeType = header.mime;
+      item.width = header.width;
+      item.height = header.height;
     } catch {
-      resolved.status = "missing";
+      item.status = "missing";
     }
-    return resolved;
-  });
+    resolved.push(item);
+  }
+  return resolved;
 }
 
 /** Turn resolved image attachments into the data the model request carries. */
@@ -461,32 +457,49 @@ const JOB_CONTEXT = 40;
 const JOB_IMAGES = 12;
 
 /** Recent conversation for a job, with its images copied to readable files. */
-function jobContext(options, message) {
+async function jobContext(options, message) {
   const dir = join(options.coderImages, message.id);
-  const rows = sqliteQuery(options.db, CONTEXT_SQL, [message.chat_id, JOB_CONTEXT]);
+  const { token, baseUrl } = typingTarget();
+  const rows = await fetchContext({
+    baseUrl,
+    token,
+    chatId: message.chat_id,
+    limit: JOB_CONTEXT,
+  });
   let left = JOB_IMAGES;
   // Newest first, so the image cap keeps the latest screenshots.
-  const context = rows.map(parseMessageRow).map((row) => {
+  const context = [];
+  for (const raw of rows) {
+    const row = parseMessageRow(raw);
     const imagePaths = [];
     for (const attachment of row.attachments) {
       if (attachment.kind !== "image" || left <= 0) continue;
-      const source = mediaFilePath(options.db, attachment.mediaId);
-      if (!source || !existsSync(source)) continue;
-      const header = parseImageHeader(readFileSync(source));
+      let bytes;
+      try {
+        bytes = await fetchMediaBytes({
+          baseUrl,
+          token,
+          mediaId: attachment.mediaId,
+        });
+      } catch {
+        bytes = null;
+      }
+      if (!bytes) continue;
+      const header = parseImageHeader(bytes);
       if (!header) continue;
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const path = join(dir, `${attachment.mediaId}.${header.format}`);
-      copyFileSync(source, path);
+      writeFileSync(path, bytes);
       imagePaths.push(path);
       left -= 1;
     }
-    return {
+    context.push({
       direction: row.direction,
       sender_name: row.sender_name,
       text: row.text,
       imagePaths,
-    };
-  });
+    });
+  }
   return { dir, context: context.reverse() };
 }
 
@@ -526,7 +539,7 @@ function coderQueueFor(options) {
 }
 
 async function handleMessage(options, message, target) {
-  const genZ = genZForUser(options, target);
+  const genZ = await genZForUser(target);
   const adminCommand = parseResearchAdminCommand(message.text);
   if (adminCommand) {
     return await handleResearchAdminCommand(options, message, target, {
@@ -556,7 +569,7 @@ async function handleMessage(options, message, target) {
       );
       return true;
     }
-    const { dir, context: jobLines } = jobContext(options, message);
+    const { dir, context: jobLines } = await jobContext(options, message);
     const position = options.queue.add({
       message: {
         id: message.id,
@@ -581,11 +594,16 @@ async function handleMessage(options, message, target) {
     return true;
   }
 
-  const attachments = resolveAttachments(options.db, message);
-  const context = sqliteQuery(options.db, CONTEXT_SQL, [
-    message.chat_id,
-    options.context,
-  ])
+  const attachments = await resolveAttachments(message);
+  const { token, baseUrl } = typingTarget();
+  const context = (
+    await fetchContext({
+      baseUrl,
+      token,
+      chatId: message.chat_id,
+      limit: options.context,
+    })
+  )
     .reverse()
     .map(parseMessageRow);
   const current = { ...message, attachments };
@@ -672,16 +690,14 @@ async function handleMessage(options, message, target) {
 /* Batch and loop                                                            */
 /* ------------------------------------------------------------------------- */
 
-const USERS_SQL = "SELECT id, username FROM users";
-
 const MAX_ATTEMPTS = 3;
 
 /**
  * Map the DM room's non-assistant participant to a username.
  *
  * agent-notify needs an explicit user when the instance has more than one
- * human account. The users table in server.db is plaintext (only message
- * content lives in vaults), so this needs no unlock.
+ * human account. The internal server endpoint resolves the id/username pairs;
+ * no vault database is touched by the script.
  */
 function targetFor(room, users, assistantId) {
   const result = /^ppipac:dm:([0-9a-f-]+):([0-9a-f-]+)$/.exec(room || "");
@@ -691,10 +707,15 @@ function targetFor(room, users, assistantId) {
 }
 
 async function processBatch(options, cursor) {
-  const messages = sqliteQuery(options.db, INCOMING_SQL, [
-    cursor.rowid,
-    options.max,
-  ])
+  const { token, baseUrl } = typingTarget();
+  const messages = (
+    await fetchIncoming({
+      baseUrl,
+      token,
+      sinceRowid: cursor.rowid,
+      limit: options.max,
+    })
+  )
     .map(parseMessageRow)
     .filter(Boolean);
   if (messages.length === 0) return 0;
@@ -702,7 +723,7 @@ async function processBatch(options, cursor) {
   let users = new Map();
   let assistantId = null;
   try {
-    for (const row of sqliteQuery(options.serverDb, USERS_SQL)) {
+    for (const row of await fetchUsers({ baseUrl, token })) {
       users.set(row.id, row.username);
       if (row.username === "clippal") assistantId = row.id;
     }
@@ -743,9 +764,10 @@ async function main() {
   if (options.help) {
     process.stdout.write(
       "usage: node scripts/clip-pal-agent.mjs [--once] [--dry-run]\n" +
-        "       [--interval MS] [--db PATH] [--server-db PATH] [--cursor PATH]\n" +
-        "       [--research-state PATH]\n" +
+        "       [--interval MS] [--cursor PATH] [--research-state PATH]\n" +
         "       [--context N] [--max N] [--timeout MS] [--coder-timeout MS]\n" +
+        "  Requires the local ppipac server (assistant vault auto-unlocked) and\n" +
+        "  AGENT_TOKEN in the environment or deploy/.env.\n" +
         "  CLIP_PAL_CODER=0 disables coder mode (all messages go to the chat model).\n" +
         "  CLIP_PAL_VISION=0 disables image vision (metadata-only honest fallback).\n" +
         "  CLIP_PAL_VISION_MODEL=provider/model puts one model first for image requests.\n" +
@@ -755,9 +777,6 @@ async function main() {
         "  CLIP_PAL_RESEARCH_AUTOMATION_IDS pins OpenCode automation ids.\n",
     );
     return;
-  }
-  if (!existsSync(options.db)) {
-    throw new Error(`messages database not found: ${options.db}`);
   }
   const cursor = readCursor(options.cursor);
   options.coderEnabled = process.env.CLIP_PAL_CODER !== "0";
@@ -818,7 +837,9 @@ async function main() {
     try {
       handled = await processBatch(options, cursor);
     } catch (error) {
-      // A locked or half-written database is transient; keep polling.
+      // `--once` surfaces the failure; the loop keeps polling because the
+      // server may be restarting or temporarily unreachable.
+      if (options.once) throw error;
       log(`poll failed: ${error.message}`);
     }
     if (options.once) break;

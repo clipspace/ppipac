@@ -22,7 +22,7 @@ use crate::db::ScheduledClaim;
 use crate::error::AppError;
 use crate::models::{
     from_ms, now, now_ms, Chat, DeliveryStatus, Direction, MediaKind, Message, MessageKind,
-    NewMessage, ScheduledMessage, ScheduledStatus, Source, StorageMode, User,
+    NewMessage, ScheduledMessage, ScheduledStatus, Source, User,
 };
 use crate::state::AppState;
 use crate::storage::UserStorage;
@@ -150,17 +150,10 @@ pub async fn tick(state: &AppState) -> Result<(), AppError> {
 async fn expire_unacked(state: &AppState, now: i64) -> Result<(), AppError> {
     let cutoff = now.saturating_sub(ACK_TIMEOUT_MS);
     for user in state.db.list_users().await? {
-        let key = match user.storage_mode {
-            StorageMode::Plain => None,
-            StorageMode::Encrypted => match state.unlocks.peek_key(user.id) {
-                Some(key) => Some(key),
-                None => continue,
-            },
+        let Some(key) = state.unlocks.peek_key(user.id) else {
+            continue;
         };
-        let storage = match &key {
-            Some(key) => state.storage.open(&user, Some(key.clone())).await?,
-            None => state.storage.open_plain(&user).await?,
-        };
+        let storage = state.storage.open(&user, Some(key)).await?;
         for id in storage.expire_pending_outgoing(cutoff).await? {
             if let Some(message) = storage.get_message(id).await? {
                 crate::api::broadcast_message_event(state, user.id, "message.updated", &message);
@@ -220,17 +213,11 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
 
     // peek_key enforces expiry and emits the lock event, but does not extend
     // the unlock window.
-    let key = match user.storage_mode {
-        StorageMode::Plain => None,
-        StorageMode::Encrypted => match state.unlocks.peek_key(user.id) {
-            Some(key) => Some(key),
-            None => return park_locked(state, &claim).await,
-        },
+    let key = match state.unlocks.peek_key(user.id) {
+        Some(key) => key,
+        None => return park_locked(state, &claim).await,
     };
-    let storage = match &key {
-        Some(key) => state.storage.open(&user, Some(key.clone())).await?,
-        None => state.storage.open_plain(&user).await?,
-    };
+    let storage = state.storage.open(&user, Some(key.clone())).await?;
 
     let Some(chat) = storage.get_chat(claim.chat_id).await? else {
         return fail(state, &claim, "chat_not_found").await;
@@ -248,7 +235,7 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
         return fail(state, &claim, "too_many_attachments").await;
     }
 
-    let text = crate::db::Database::decrypt_claim_text(&user, key.as_ref(), &claim)?
+    let text = crate::db::Database::decrypt_claim_text(&user, Some(&key), &claim)?
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty());
 
