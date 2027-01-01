@@ -8,9 +8,11 @@ import { AppText } from "@/components/ui/app-text";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
 import { Notice } from "@/components/ui/notice";
+import { PpipacMark } from "@/components/ui/ppipac-mark";
 import { ProgressBar } from "@/components/ui/progress-bar";
 import { Rule } from "@/components/ui/rule";
 import { api } from "@/lib/api";
+import { loadingMarkColor } from "@/lib/boot-mark";
 import { useAuth } from "@/lib/auth";
 import { driveIntlLocale, formatDriveCount } from "@/lib/drive-media";
 import {
@@ -223,6 +225,41 @@ function DriveRestoreProgress({
     .join(" ");
   const canStop = canStopRestore(restore);
 
+  if (restore.state === "running") {
+    // A running restore is a wait, not a report: mark + bar, and Stop while it
+    // still can be stopped. The step and bytes remain on the bar's a11y label.
+    const stepLabel = t(
+      messagesDone
+        ? "settings.backupDrive.restore.step.files"
+        : "settings.backupDrive.restore.step.messages",
+    );
+    return (
+      <View style={styles.progress}>
+        <View style={styles.runningRow}>
+          <PpipacMark
+            width={34}
+            color={loadingMarkColor(colors.surface, colors.text, colors.accent)}
+          />
+          <View style={styles.runningBar}>
+            <ProgressBar
+              value={(percent ?? 0) / 100}
+              label={progress ? `${stepLabel}: ${progress}` : stepLabel}
+              height={4}
+              live
+            />
+          </View>
+        </View>
+        {canStop ? (
+          <View style={styles.row}>
+            <Button variant="quiet" size="sm" onPress={onStop} disabled={busy}>
+              {t("settings.backupDrive.restore.stop")}
+            </Button>
+          </View>
+        ) : null}
+      </View>
+    );
+  }
+
   return (
     <View style={styles.progress}>
       {restore.backup_created_at ? (
@@ -265,7 +302,6 @@ function DriveRestoreProgress({
                 ? "settings.backupDrive.restore.step.files"
                 : "settings.backupDrive.restore.step.messages",
             )}: ${progress}`}
-            live={restore.active && restore.state === "running"}
           />
         </View>
       ) : null}
@@ -351,6 +387,12 @@ const styles = StyleSheet.create({
   },
   copy: { gap: 6 },
   progress: { gap: 12 },
+  runningRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  runningBar: { flex: 1 },
   row: {
     flexDirection: "row",
     flexWrap: "wrap",

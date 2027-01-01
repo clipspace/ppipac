@@ -1,9 +1,11 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
-import { Image, Modal, Pressable, StyleSheet, View, useWindowDimensions } from "react-native";
+import { Modal, Pressable, StyleSheet, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText } from "@/components/ui/app-text";
+import { PpipacMark } from "@/components/ui/ppipac-mark";
 import { ProgressRing } from "@/components/ui/progress-ring";
+import { loadingMarkColor } from "@/lib/boot-mark";
 import { ringInnerRadius } from "@/lib/progress-ring";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { colors, fonts } from "@/lib/theme";
@@ -99,6 +101,7 @@ export function UpdateScreen({
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const size = Math.max(180, Math.min(width - 104, 300));
+  const markColor = loadingMarkColor(colors.ground, colors.text, colors.accent);
   /**
    * The ring's clear inner radius, straight from the geometry: the centreline
    * less the stroke and the wave. Copy wider than this family of circles sits
@@ -113,6 +116,77 @@ export function UpdateScreen({
   const bigSize = size * (phase === "prompt" ? 0.16 : 0.23);
   /** The big line's height, reserved so a dropped number moves nothing. */
   const bigLine = bigSize * 1.09;
+
+  if (phase === "downloading") {
+    // A download is a wait: the mark and its ring say enough. Keep only the
+    // way out for anything not forced; the ring's label/value carry the state
+    // for screen readers.
+    return (
+      <Modal
+        visible
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={onDismiss ?? (() => {})}
+      >
+        <View
+          style={[
+            styles.quietScreen,
+            { paddingTop: insets.top + 18, paddingBottom: insets.bottom + 18 },
+          ]}
+          accessibilityViewIsModal
+        >
+          <View style={styles.body}>
+            <View
+              style={{ width: size, height: size }}
+              accessible
+              accessibilityRole="progressbar"
+              accessibilityLabel={t(TITLES[phase])}
+              accessibilityState={{ busy: true }}
+              accessibilityValue={
+                indeterminate
+                  ? undefined
+                  : { min: 0, max: 100, now: Math.round(progress * 100) }
+              }
+            >
+              <ProgressRing
+                size={size}
+                stroke={RING_STROKE}
+                wavelength={RING_WAVELENGTH}
+                fraction={progress}
+                indeterminate={indeterminate}
+              />
+              <View
+                style={[StyleSheet.absoluteFill, styles.ringCenter]}
+                pointerEvents="none"
+              >
+                <PpipacMark
+                  width={Math.round(size * 0.36)}
+                  color={markColor}
+                />
+              </View>
+            </View>
+          </View>
+          <View style={styles.footer}>
+            {onClose ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={closeLabel ?? t("updates.close")}
+                onPress={onClose}
+                style={({ pressed }) => [
+                  styles.close,
+                  pressed ? { opacity: 0.7 } : null,
+                ]}
+              >
+                <AppText variant="button">
+                  {closeLabel ?? t("updates.close")}
+                </AppText>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      </Modal>
+    );
+  }
 
   return (
     <Modal
@@ -129,11 +203,9 @@ export function UpdateScreen({
         accessibilityViewIsModal
       >
         <View style={styles.header}>
-          <Image
-            source={require("../assets/icon.png")}
-            style={styles.mark}
-            accessibilityIgnoresInvertColors
-          />
+          <View style={styles.mark}>
+            <PpipacMark width={30} color={markColor} />
+          </View>
           <View style={styles.headerCopy}>
             <AppText variant="section" numberOfLines={1}>
               {t(TITLES[phase])}
@@ -288,8 +360,22 @@ const styles = StyleSheet.create({
     backgroundColor: colors.ground,
     paddingHorizontal: 24,
   },
+  quietScreen: {
+    flex: 1,
+    backgroundColor: colors.ground,
+    paddingHorizontal: 24,
+  },
   header: { flexDirection: "row", alignItems: "center", gap: 14 },
-  mark: { width: 46, height: 46, borderRadius: 23 },
+  mark: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.rule,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   headerCopy: { flex: 1, gap: 2 },
   body: { flex: 1, alignItems: "center", justifyContent: "center", gap: 28 },
   ringCenter: { alignItems: "center", justifyContent: "center", gap: 6 },

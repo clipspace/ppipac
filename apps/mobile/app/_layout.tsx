@@ -1,5 +1,13 @@
-import { useEffect, useState } from "react";
-import { AppState, StyleSheet, Text, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import {
+  AccessibilityInfo,
+  Animated,
+  AppState,
+  Easing,
+  StyleSheet,
+  View,
+  useWindowDimensions,
+} from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -43,12 +51,14 @@ import { RealtimeProvider } from "@/lib/realtime";
 import { ShareIntentRoot } from "@/lib/share-intent-native";
 import {
   BOOT_DEADLINE_MS,
-  BOOT_FALLBACK_TEXT,
   resolveBootSurface,
 } from "@/lib/startup";
 import { installCrashHandler } from "@/lib/crash-report";
 import { colors, scheme, appearanceMode } from "@/lib/theme";
 import { bootFontKeysForMode } from "@/lib/font-plan";
+import { loadingMarkColor } from "@/lib/boot-mark";
+import { translateCurrent } from "@/lib/i18n/locales";
+import { PpipacMark } from "@/components/ui/ppipac-mark";
 
 void SplashScreen.preventAutoHideAsync().catch(() => {});
 // Before React renders: an uncaught JS error is stored for Settings → This
@@ -62,17 +72,89 @@ try {
   // Banners stay on the platform default.
 }
 
-function BootFallback({ message }: { message: string }) {
-  // Deliberately plain View/Text: no providers, fonts, or Reanimated have
-  // mounted yet when the root layout is still waiting on boot.
+function BootFallback() {
+  // Deliberately plain View/Animated + SVG: no providers, fonts, or Reanimated
+  // have mounted yet when the root layout is still waiting on boot. The
+  // localized label is for screen readers only; the window just shows the
+  // brand mark breathing.
+  const { width, height } = useWindowDimensions();
+  const markWidth = Math.min(144, Math.max(96, Math.min(width, height) * 0.3));
+  const markColor = loadingMarkColor(colors.wall, colors.text, colors.accent);
+  const pulse = useRef(new Animated.Value(1)).current;
+  const [reduced, setReduced] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void AccessibilityInfo.isReduceMotionEnabled()
+      .then((value) => {
+        if (active) setReduced(value);
+      })
+      .catch(() => undefined);
+    const subscription = AccessibilityInfo.addEventListener(
+      "reduceMotionChanged",
+      setReduced,
+    );
+    return () => {
+      active = false;
+      subscription.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (reduced) {
+      pulse.stopAnimation();
+      pulse.setValue(1);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, {
+          toValue: 0,
+          duration: 1_400,
+          easing: Easing.inOut(Easing.quad),
+          useNativeDriver: true,
+        }),
+        Animated.timing(pulse, {
+          toValue: 1,
+          duration: 1_400,
+          easing: Easing.inOut(Easing.quad),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulse, reduced]);
+
   return (
     <>
       <StatusBar style={scheme === "light" ? "dark" : "light"} />
-      <View style={bootStyles.wrap}>
-        <View>
-          <Text style={bootStyles.wordmark}>ppipac</Text>
-          <Text style={bootStyles.message}>{message}</Text>
-        </View>
+      <View
+        style={bootStyles.wrap}
+        accessible
+        accessibilityRole="progressbar"
+        accessibilityLabel={translateCurrent("media.loading")}
+        accessibilityState={{ busy: true }}
+        accessibilityLiveRegion="polite"
+      >
+        <Animated.View
+          style={{
+            opacity: pulse.interpolate({
+              inputRange: [0, 1],
+              outputRange: [0.62, 1],
+            }),
+            transform: [
+              {
+                scale: pulse.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [0.96, 1],
+                }),
+              },
+            ],
+          }}
+        >
+          <PpipacMark width={markWidth} color={markColor} />
+        </Animated.View>
       </View>
     </>
   );
@@ -82,23 +164,10 @@ const bootStyles = StyleSheet.create({
   wrap: {
     flex: 1,
     backgroundColor: colors.wall,
+    alignItems: "center",
+    justifyContent: "center",
     paddingHorizontal: 24,
-    paddingTop: 64,
-    paddingBottom: 32,
-    justifyContent: "space-between",
-  },
-  wordmark: {
-    color: colors.ink,
-    fontSize: 34,
-    lineHeight: 36,
-    fontWeight: "600",
-    letterSpacing: -1.5,
-  },
-  message: {
-    color: colors.moss,
-    fontSize: 15,
-    lineHeight: 21,
-    marginTop: 14,
+    paddingVertical: 22,
   },
 });
 
@@ -202,11 +271,11 @@ export default function RootLayout() {
             <I18nProvider>
               <AuthProvider>
                 {!boot.ready ? (
-                  // Paint the wordmark while boot is pending. The splash is
+                  // Paint the brand mark while boot is pending. The splash is
                   // one-shot per process, so an Activity re-creation (or an OTA
                   // reload in the same process) would otherwise leave the
                   // window bare until fonts and cache settle.
-                  <BootFallback message={boot.fallback ?? BOOT_FALLBACK_TEXT} />
+                  <BootFallback />
                 ) : (
                   <DriveRestoreProvider>
                     <RealtimeProvider>
