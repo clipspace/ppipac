@@ -4085,7 +4085,7 @@ dependencies = [
 
 [[package]]
 name = "ppipac-core-ffi"
-version = "0.2.12"
+version = "0.2.13"
 dependencies = [
  "chrono",
  "ppipac-desktop-core",
@@ -4098,7 +4098,7 @@ dependencies = [
 
 [[package]]
 name = "ppipac-desktop-app"
-version = "0.2.12"
+version = "0.2.13"
 dependencies = [
  "chrono",
  "futures-util",
@@ -4117,7 +4117,7 @@ dependencies = [
 
 [[package]]
 name = "ppipac-desktop-core"
-version = "0.2.12"
+version = "0.2.13"
 dependencies = [
  "argon2",
  "base64 0.22.1",
