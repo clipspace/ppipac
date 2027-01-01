@@ -318,9 +318,9 @@ export function ConnectionsPanel({ compact = false }: ConnectionsPanelProps) {
 
       {loading && sources.length === 0 ? (
         <div className="space-y-3" aria-busy="true">
-          <p className="yord-meta" aria-live="polite">
-            Reading sources…
-          </p>
+          <span className="sr-only" role="status" aria-live="polite">
+            Loading sources…
+          </span>
           {[0, 1, 2].map((index) => (
             <div
               key={index}

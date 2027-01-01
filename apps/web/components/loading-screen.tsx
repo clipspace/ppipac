@@ -1,30 +1,44 @@
-export function LoadingScreen({ label = "Opening the desk…" }: { label?: string }) {
+import styles from "./loading-screen.module.css";
+
+/**
+ * Quiet brand-only loading screen: centered ppipac mark, one restrained
+ * activity cue and a visually hidden status for assistive tech. No copy walls.
+ */
+export function LoadingScreen({
+  label = "Loading ppipac…",
+}: {
+  label?: string;
+}) {
   return (
     <main
       id="main"
       tabIndex={-1}
-      className="flex min-h-dvh flex-col justify-between bg-paper px-6 py-6 text-ink"
+      aria-busy="true"
+      className="flex min-h-dvh items-center justify-center bg-paper px-6 py-6 text-ink focus:outline-none"
     >
       <div
-        className="flex min-h-[calc(100dvh-3rem)] flex-col justify-between"
-        aria-busy="true"
+        role="status"
         aria-live="polite"
+        className="flex flex-col items-center gap-6"
       >
-        <div>
-          <p className="font-display text-[34px] leading-9 font-bold tracking-[-0.06em] text-ink">
-            ppipac
-          </p>
-          <p className="mt-3.5 max-w-[290px] font-serif text-md leading-6 text-ink">
-            A control room for conversations that live on your machine.
-          </p>
-        </div>
-        <div className="flex items-center gap-2.5 text-sm text-moss">
-          <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-signal opacity-60" />
-            <span className="relative inline-flex h-2 w-2 rounded-full bg-signal" />
-          </span>
-          <p>{label}</p>
-        </div>
+        <img
+          src="/brand/logo/ppipac-app-icon.svg"
+          alt=""
+          width={96}
+          height={96}
+          draggable={false}
+          aria-hidden="true"
+          className={`${styles.mark} h-24 w-24 shrink-0 rounded-[21px] select-none sm:h-28 sm:w-28 sm:rounded-[24px]`}
+        />
+        <span
+          aria-hidden="true"
+          className="relative block h-0.5 w-16 overflow-hidden rounded-pill bg-rule"
+        >
+          <span
+            className={`${styles.progress} absolute inset-y-0 left-1/3 w-1/3 rounded-pill bg-signal`}
+          />
+        </span>
+        <span className="sr-only">{label}</span>
       </div>
     </main>
   );

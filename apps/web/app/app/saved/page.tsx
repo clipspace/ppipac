@@ -126,10 +126,12 @@ function SavedBody() {
           </Link>
           <div className="min-w-0 flex-1">
             <h1 className="yord-title truncate">Saved</h1>
-            <p className="yord-micro mt-0.5" aria-live="polite">
-              {loading
-                ? "Reading saved messages…"
-                : `${messages.length} saved ${messages.length === 1 ? "message" : "messages"}`}
+            <p className="yord-micro mt-0.5 min-h-4" aria-live="polite">
+              {loading ? (
+                <span className="sr-only">Loading saved messages…</span>
+              ) : (
+                `${messages.length} saved ${messages.length === 1 ? "message" : "messages"}`
+              )}
             </p>
           </div>
           <IconButton

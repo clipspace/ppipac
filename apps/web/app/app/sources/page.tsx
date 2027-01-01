@@ -42,8 +42,8 @@ function SourcesBody() {
             </Link>
             <h1 className="yord-section min-w-0 flex-1 truncate">Sources</h1>
           </div>
-          <p className="yord-meta" aria-live="polite">
-            {loading ? "Reading accounts…" : connectionsSummary(accounts)}
+          <p className="yord-meta min-h-4" aria-live="polite">
+            {loading ? null : connectionsSummary(accounts)}
           </p>
           <p className="max-w-prose yord-body text-moss">
             Connect the networks you use. Each account is a separate line: its

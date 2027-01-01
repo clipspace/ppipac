@@ -481,12 +481,14 @@ function RulesBody() {
           </Link>
           <div className="min-w-0 flex-1">
             <h1 className="yord-title truncate">Rules</h1>
-            <p className="yord-micro mt-0.5" aria-live="polite">
-              {loading
-                ? "Reading rules…"
-                : rules.length === 0
-                  ? "No rules yet."
-                  : `${rules.length} ${rules.length === 1 ? "rule" : "rules"} · evaluated top to bottom`}
+            <p className="yord-micro mt-0.5 min-h-4" aria-live="polite">
+              {loading ? (
+                <span className="sr-only">Loading rules…</span>
+              ) : rules.length === 0 ? (
+                "No rules yet."
+              ) : (
+                `${rules.length} ${rules.length === 1 ? "rule" : "rules"} · evaluated top to bottom`
+              )}
             </p>
           </div>
           <IconButton
@@ -516,7 +518,6 @@ function RulesBody() {
             </div>
           ) : loading ? (
             <div className="space-y-3 py-2" aria-busy="true">
-              <span className="sr-only">Loading rules…</span>
               {[0, 1, 2].map((item) => (
                 <div key={item} className="border-b border-rule pb-4">
                   <div className="skeleton h-4 w-40" />
