@@ -195,6 +195,9 @@ impl Drop for SendGate<'_> {
 /// cheap to move into Axum handlers.
 pub struct AppState {
     pub config: Config,
+    /// Random id for this server process; persisted with pairing rows so a
+    /// restart can reconcile an old pairing socket against the live sidecar.
+    pub boot_id: uuid::Uuid,
     pub db: Arc<Database>,
     pub unlocks: Arc<UnlockRegistry>,
     pub auth: Arc<AuthService>,
@@ -249,6 +252,11 @@ pub struct AppState {
     /// Generations for delayed WhatsApp disconnect grace timers. Every newer
     /// status bumps the generation so a stale timer cannot flip the state.
     pub whatsapp_disconnect_generations: Arc<Mutex<HashMap<uuid::Uuid, u64>>>,
+    /// Per-user single-flight gates for pairing start/refresh/stop so a burst
+    /// of client retries cannot open competing pairing sockets.
+    pub whatsapp_pairing_locks: Arc<Mutex<HashMap<uuid::Uuid, Arc<AsyncMutex<()>>>>>,
+    /// Last explicit pairing-refresh instant per user.
+    pub whatsapp_pairing_last_refresh: Arc<Mutex<HashMap<uuid::Uuid, Instant>>>,
     /// Bounded TTL receipts that arrived before their message row / remote id.
     pending_receipts: Arc<Mutex<PendingReceiptRegistry>>,
     /// Voice-note transcription runtime (provider, semaphore, single-flight).
@@ -352,6 +360,7 @@ impl AppState {
         let local_db = Arc::clone(&db);
         let state = Self {
             config,
+            boot_id: uuid::Uuid::new_v4(),
             db,
             unlocks,
             auth,
@@ -384,6 +393,8 @@ impl AppState {
             )),
             backup,
             whatsapp_disconnect_generations: Arc::new(Mutex::new(HashMap::new())),
+            whatsapp_pairing_locks: Arc::new(Mutex::new(HashMap::new())),
+            whatsapp_pairing_last_refresh: Arc::new(Mutex::new(HashMap::new())),
             pending_receipts,
             stt,
         };
@@ -406,6 +417,7 @@ impl AppState {
     pub(crate) fn detached(&self) -> Self {
         Self {
             config: self.config.clone(),
+            boot_id: self.boot_id,
             db: Arc::clone(&self.db),
             unlocks: Arc::clone(&self.unlocks),
             auth: Arc::clone(&self.auth),
@@ -432,6 +444,8 @@ impl AppState {
             thumbnail_generation_semaphore: Arc::clone(&self.thumbnail_generation_semaphore),
             backup: Arc::clone(&self.backup),
             whatsapp_disconnect_generations: Arc::clone(&self.whatsapp_disconnect_generations),
+            whatsapp_pairing_locks: Arc::clone(&self.whatsapp_pairing_locks),
+            whatsapp_pairing_last_refresh: Arc::clone(&self.whatsapp_pairing_last_refresh),
             pending_receipts: Arc::clone(&self.pending_receipts),
             stt: Arc::clone(&self.stt),
         }
@@ -479,6 +493,18 @@ impl AppState {
         };
         locks
             .entry(account_id)
+            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+            .clone()
+    }
+
+    /// Per-user pairing gate shared by start/refresh/stop/event handlers.
+    pub async fn whatsapp_pairing_lock(&self, user_id: uuid::Uuid) -> Arc<AsyncMutex<()>> {
+        let mut locks = match self.whatsapp_pairing_locks.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        locks
+            .entry(user_id)
             .or_insert_with(|| Arc::new(AsyncMutex::new(())))
             .clone()
     }

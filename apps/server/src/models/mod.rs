@@ -559,6 +559,18 @@ wire_enum!(WhatsAppConnectionState {
     Error => "error",
 });
 
+wire_enum!(WhatsAppPairingPhase {
+    Idle => "idle",
+    Starting => "starting",
+    CodeReady => "code_ready",
+    Qr => "qr",
+    Linked => "linked",
+    Expired => "expired",
+    Failed => "failed",
+    Abandoned => "abandoned",
+    Unavailable => "unavailable",
+});
+
 wire_enum!(ScheduledStatus {
     Pending => "pending",
     Sending => "sending",
@@ -1353,6 +1365,231 @@ impl WhatsAppStatus {
             sequence: 0,
             updated_at,
         }
+    }
+}
+
+/// Recoverable per-user WhatsApp pairing state.
+///
+/// Unlike the transient `whatsapp.pairing_code` WebSocket event, this survives
+/// a client reconnect/reload and a server restart (persisted in SQLite and
+/// reconciled with the live sidecar when needed). `code` is only present while
+/// `phase == code_ready` and `expires_at` is in the future; it is never logged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WhatsAppPairing {
+    pub phase: WhatsAppPairingPhase,
+    /// True while an attempt can still complete without starting over.
+    pub active: bool,
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub phone_number: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
+    /// Whether a fresh attempt may be requested now (false for active codes
+    /// and for failures that need an explicit replacement/unlink).
+    pub retryable: bool,
+    /// Human-readable failure sentence, if any.
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Stable machine reason (`pairing_expired`, `pairing_timeout`,
+    /// `already_linked`, `unsupported`, `pairing_rate_limited`, …).
+    #[serde(default)]
+    pub error_code: Option<String>,
+    /// Device label WhatsApp shows for this companion, when the bridge knows it.
+    #[serde(default)]
+    pub device_name: Option<String>,
+    /// Label of the currently linked device, when known.
+    #[serde(default)]
+    pub linked_device_name: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl WhatsAppPairing {
+    #[must_use]
+    pub fn idle(updated_at: DateTime<Utc>) -> Self {
+        Self {
+            phase: WhatsAppPairingPhase::Idle,
+            active: false,
+            code: None,
+            phone_number: None,
+            expires_at: None,
+            retryable: false,
+            error: None,
+            error_code: None,
+            device_name: None,
+            linked_device_name: None,
+            updated_at,
+        }
+    }
+
+    #[must_use]
+    pub fn linked(
+        phone_number: Option<String>,
+        device_name: Option<String>,
+        linked_device_name: Option<String>,
+        updated_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            phase: WhatsAppPairingPhase::Linked,
+            active: false,
+            code: None,
+            phone_number,
+            expires_at: None,
+            retryable: false,
+            error: None,
+            error_code: None,
+            device_name,
+            linked_device_name,
+            updated_at,
+        }
+    }
+
+    #[must_use]
+    pub fn starting(
+        phone_number: Option<String>,
+        device_name: Option<String>,
+        expires_at: Option<DateTime<Utc>>,
+        updated_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            phase: WhatsAppPairingPhase::Starting,
+            active: true,
+            code: None,
+            phone_number,
+            expires_at,
+            retryable: false,
+            error: None,
+            error_code: None,
+            device_name,
+            linked_device_name: None,
+            updated_at,
+        }
+    }
+
+    #[must_use]
+    pub fn code_ready(
+        code: String,
+        phone_number: String,
+        expires_at: DateTime<Utc>,
+        device_name: Option<String>,
+        linked_device_name: Option<String>,
+        updated_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            phase: WhatsAppPairingPhase::CodeReady,
+            active: true,
+            code: Some(code),
+            phone_number: Some(phone_number),
+            expires_at: Some(expires_at),
+            retryable: false,
+            error: None,
+            error_code: None,
+            device_name,
+            linked_device_name,
+            updated_at,
+        }
+    }
+
+    #[must_use]
+    pub fn failed(
+        error_code: &str,
+        error: String,
+        retryable: bool,
+        updated_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            phase: WhatsAppPairingPhase::Failed,
+            active: false,
+            code: None,
+            phone_number: None,
+            expires_at: None,
+            retryable,
+            error: Some(error),
+            error_code: Some(error_code.to_owned()),
+            device_name: None,
+            linked_device_name: None,
+            updated_at,
+        }
+    }
+
+    #[must_use]
+    pub fn expired(
+        phone_number: Option<String>,
+        device_name: Option<String>,
+        linked_device_name: Option<String>,
+        updated_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            phase: WhatsAppPairingPhase::Expired,
+            active: false,
+            code: None,
+            phone_number,
+            expires_at: None,
+            retryable: true,
+            error: Some("The pairing code expired. Get a new code.".to_owned()),
+            error_code: Some("pairing_expired".to_owned()),
+            device_name,
+            linked_device_name,
+            updated_at,
+        }
+    }
+
+    #[must_use]
+    pub fn abandoned(
+        phone_number: Option<String>,
+        device_name: Option<String>,
+        linked_device_name: Option<String>,
+        updated_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            phase: WhatsAppPairingPhase::Abandoned,
+            active: false,
+            code: None,
+            phone_number,
+            expires_at: None,
+            retryable: false,
+            error: None,
+            error_code: None,
+            device_name,
+            linked_device_name,
+            updated_at,
+        }
+    }
+
+    #[must_use]
+    pub fn unavailable(
+        phone_number: Option<String>,
+        device_name: Option<String>,
+        linked_device_name: Option<String>,
+        updated_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            phase: WhatsAppPairingPhase::Unavailable,
+            active: false,
+            code: None,
+            phone_number,
+            expires_at: None,
+            retryable: true,
+            error: Some(
+                "This pairing attempt is no longer active. Start a new one for a fresh code."
+                    .to_owned(),
+            ),
+            error_code: Some("pairing_unavailable".to_owned()),
+            device_name,
+            linked_device_name,
+            updated_at,
+        }
+    }
+
+    /// True when this state carries a usable code for the given instant.
+    #[must_use]
+    pub fn has_valid_code(&self, at: DateTime<Utc>) -> bool {
+        self.phase == WhatsAppPairingPhase::CodeReady
+            && self
+                .code
+                .as_deref()
+                .is_some_and(|code| !code.trim().is_empty())
+            && self.expires_at.is_some_and(|expires_at| expires_at > at)
     }
 }
 

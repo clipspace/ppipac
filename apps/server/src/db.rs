@@ -22,7 +22,7 @@ use crate::error::AppError;
 use crate::models::{
     from_ms, now_ms, to_ms, AccountStatus, BridgeAccount, Capabilities, InstanceSettings, Reminder,
     ScheduledMessage, ScheduledStatus, Source, StorageMode, User, UserRole,
-    WhatsAppConnectionState, WhatsAppStatus,
+    WhatsAppConnectionState, WhatsAppPairing, WhatsAppPairingPhase, WhatsAppStatus,
 };
 
 /// Fallback public URL used by `connect_path` (tests and local tooling).
@@ -36,6 +36,15 @@ const SMS_DEVICE_ROTATION_GRACE_MS: i64 = 10 * 60 * 1000;
 #[derive(Clone)]
 pub struct Database {
     pool: SqlitePool,
+}
+
+/// Stored recovery state for one user's WhatsApp pairing attempt.
+#[derive(Debug, Clone)]
+pub struct StoredWhatsAppPairing {
+    pub pairing: WhatsAppPairing,
+    /// Server process that wrote the row; a mismatch means the server
+    /// restarted and the sidecar socket must be reconciled.
+    pub boot_id: String,
 }
 
 /// Input for [`Database::create_scheduled`].
@@ -1258,6 +1267,92 @@ impl Database {
         .bind(last_error_code)
         .bind(sequence)
         .bind(updated_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* WhatsApp pairing recovery state                                       */
+    /* --------------------------------------------------------------------- */
+
+    pub async fn get_whatsapp_pairing(
+        &self,
+        user_id: Uuid,
+    ) -> Result<Option<StoredWhatsAppPairing>, AppError> {
+        let row = sqlx::query(
+            "SELECT phase, active, code, phone_number, expires_at, retryable, error, \
+                    error_code, device_name, linked_device_name, updated_at, boot_id \
+             FROM whatsapp_pairing WHERE user_id = ?",
+        )
+        .bind(user_id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let phase: String = row.try_get("phase")?;
+        let phase = WhatsAppPairingPhase::parse(&phase)
+            .ok_or_else(|| AppError::internal("invalid whatsapp pairing phase in database"))?;
+        let expires_at: Option<i64> = row.try_get("expires_at")?;
+        let updated_at: i64 = row.try_get("updated_at")?;
+        let active: i64 = row.try_get("active")?;
+        let retryable: i64 = row.try_get("retryable")?;
+        let pairing = WhatsAppPairing {
+            phase,
+            active: active != 0,
+            code: row.try_get("code")?,
+            phone_number: row.try_get("phone_number")?,
+            expires_at: expires_at.map(from_ms),
+            retryable: retryable != 0,
+            error: row.try_get("error")?,
+            error_code: row.try_get("error_code")?,
+            device_name: row.try_get("device_name")?,
+            linked_device_name: row.try_get("linked_device_name")?,
+            updated_at: from_ms(updated_at),
+        };
+        let boot_id: String = row.try_get("boot_id")?;
+        Ok(Some(StoredWhatsAppPairing { pairing, boot_id }))
+    }
+
+    pub async fn upsert_whatsapp_pairing(
+        &self,
+        user_id: Uuid,
+        pairing: &WhatsAppPairing,
+        boot_id: &str,
+    ) -> Result<(), AppError> {
+        sqlx::query(
+            "INSERT INTO whatsapp_pairing \
+             (user_id, phase, active, code, phone_number, expires_at, retryable, error, \
+              error_code, device_name, linked_device_name, updated_at, boot_id) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(user_id) DO UPDATE SET \
+               phase = excluded.phase, \
+               active = excluded.active, \
+               code = excluded.code, \
+               phone_number = excluded.phone_number, \
+               expires_at = excluded.expires_at, \
+               retryable = excluded.retryable, \
+               error = excluded.error, \
+               error_code = excluded.error_code, \
+               device_name = excluded.device_name, \
+               linked_device_name = excluded.linked_device_name, \
+               updated_at = excluded.updated_at, \
+               boot_id = excluded.boot_id",
+        )
+        .bind(user_id.to_string())
+        .bind(pairing.phase.as_str())
+        .bind(i64::from(pairing.active))
+        .bind(pairing.code.as_deref())
+        .bind(pairing.phone_number.as_deref())
+        .bind(pairing.expires_at.map(to_ms))
+        .bind(i64::from(pairing.retryable))
+        .bind(pairing.error.as_deref())
+        .bind(pairing.error_code.as_deref())
+        .bind(pairing.device_name.as_deref())
+        .bind(pairing.linked_device_name.as_deref())
+        .bind(to_ms(pairing.updated_at))
+        .bind(boot_id)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -3049,6 +3144,21 @@ const SERVER_SCHEMA: &[&str] = &[
         sequence INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL
     )",
+    "CREATE TABLE IF NOT EXISTS whatsapp_pairing (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        phase TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 0,
+        code TEXT,
+        phone_number TEXT,
+        expires_at INTEGER,
+        retryable INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        error_code TEXT,
+        device_name TEXT,
+        linked_device_name TEXT,
+        updated_at INTEGER NOT NULL,
+        boot_id TEXT NOT NULL DEFAULT ''
+    )",
     "CREATE TABLE IF NOT EXISTS bridge_accounts (
         id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -3897,5 +4007,67 @@ mod tests {
         assert_eq!(status.last_error_code.as_deref(), Some("network"));
         assert_eq!(status.sequence, 7);
         assert_eq!(status.updated_at.timestamp_millis(), 300);
+    }
+
+    #[tokio::test]
+    async fn whatsapp_pairing_persists_and_restores() {
+        let (_dir, db) = database().await;
+        let user = db
+            .create_user("pairdb", "hash", StorageMode::Plain, UserRole::User, 10)
+            .await
+            .expect("user");
+        assert!(db
+            .get_whatsapp_pairing(user.id)
+            .await
+            .expect("pairing")
+            .is_none());
+
+        let expires = from_ms(500_000);
+        let pairing = WhatsAppPairing {
+            phase: WhatsAppPairingPhase::CodeReady,
+            active: true,
+            code: Some("DBPA2345".to_owned()),
+            phone_number: Some("420777123456".to_owned()),
+            expires_at: Some(expires),
+            retryable: false,
+            error: None,
+            error_code: None,
+            device_name: Some("Android (ppipac)".to_owned()),
+            linked_device_name: Some("Phone".to_owned()),
+            updated_at: from_ms(440_000),
+        };
+        db.upsert_whatsapp_pairing(user.id, &pairing, "boot-a")
+            .await
+            .expect("insert");
+        let stored = db
+            .get_whatsapp_pairing(user.id)
+            .await
+            .expect("pairing")
+            .expect("some");
+        assert_eq!(stored.pairing, pairing);
+        assert_eq!(stored.boot_id, "boot-a");
+
+        let expired = WhatsAppPairing::expired(
+            pairing.phone_number.clone(),
+            pairing.device_name.clone(),
+            pairing.linked_device_name.clone(),
+            from_ms(600_000),
+        );
+        db.upsert_whatsapp_pairing(user.id, &expired, "boot-b")
+            .await
+            .expect("update");
+        let stored = db
+            .get_whatsapp_pairing(user.id)
+            .await
+            .expect("pairing")
+            .expect("some");
+        assert_eq!(stored.pairing.phase, WhatsAppPairingPhase::Expired);
+        assert!(stored.pairing.code.is_none());
+        assert_eq!(
+            stored.pairing.error_code.as_deref(),
+            Some("pairing_expired")
+        );
+        assert_eq!(stored.pairing.retryable, true);
+        assert_eq!(stored.boot_id, "boot-b");
     }
 }

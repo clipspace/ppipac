@@ -681,6 +681,225 @@ pub struct BridgeStatus {
     pub sequence: Option<u64>,
     #[serde(default)]
     pub updated_at: String,
+    /// Pairing fields exposed by newer bridges (for example `pairing` object,
+    /// `pairing_code`, `pairing_expires_at`, `device_name`, `linked_label`).
+    /// Captured flexibly so the server can support both old and new sidecars.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
+}
+
+/// Expected bridge pairing contract, also used for flexible parsing.
+///
+/// A bridge may return these fields in `GET /sessions/:user/status` (either
+/// flat or inside a `pairing` / `pairing_state` object), in
+/// `GET /sessions/:user/pairing`, or in `pairing_code` / `pairing_state`
+/// events. Expected canonical fields:
+/// `phase` (`starting|code_ready|qr|linked|expired|failed|abandoned|unavailable`),
+/// `active`, `code`, `phone_number`, `expires_at`, `retryable`,
+/// `error_code`, `error_message`, `device_name`, `linked_device_name`.
+/// Common camelCase aliases and nested error objects are accepted too.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BridgePairing {
+    pub phase: Option<String>,
+    pub active: Option<bool>,
+    pub code: Option<String>,
+    pub phone_number: Option<String>,
+    pub expires_at: Option<String>,
+    pub retryable: Option<bool>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub device_name: Option<String>,
+    pub linked_device_name: Option<String>,
+}
+
+fn pairing_value<'a>(sources: &[&'a Value], names: &[&str]) -> Option<&'a Value> {
+    for source in sources {
+        let Some(object) = source.as_object() else {
+            continue;
+        };
+        for name in names {
+            if let Some(value) = object.get(*name) {
+                if !value.is_null() {
+                    return Some(value);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn pairing_string(sources: &[&Value], names: &[&str]) -> Option<String> {
+    let value = pairing_value(sources, names)?;
+    match value {
+        Value::String(text) => {
+            let trimmed = text.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+fn pairing_bool(sources: &[&Value], names: &[&str]) -> Option<bool> {
+    let value = pairing_value(sources, names)?;
+    match value {
+        Value::Bool(flag) => Some(*flag),
+        Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" => Some(true),
+            "false" | "0" | "no" => Some(false),
+            _ => None,
+        },
+        Value::Number(number) => number.as_i64().map(|n| n != 0),
+        _ => None,
+    }
+}
+
+impl BridgePairing {
+    fn from_sources(nested: &[&Value], wrapper: &Value) -> Option<Self> {
+        let mut sources = nested.to_vec();
+        sources.push(wrapper);
+        let phase = pairing_string(
+            &sources,
+            &["phase", "pairing_phase", "pairingPhase", "status", "state"],
+        );
+        let active = pairing_bool(&sources, &["active", "is_active", "isActive"]);
+        let code = pairing_string(&sources, &["code", "pairing_code", "pairingCode"]);
+        let phone_number = pairing_string(
+            &sources,
+            &[
+                "phone_number",
+                "phoneNumber",
+                "pairing_phone_number",
+                "pairingPhoneNumber",
+            ],
+        );
+        let expires_at = pairing_string(
+            &sources,
+            &[
+                "expires_at",
+                "expiresAt",
+                "expiry",
+                "pairing_expires_at",
+                "pairingExpiresAt",
+            ],
+        );
+        let retryable = pairing_bool(&sources, &["retryable", "can_retry", "canRetry"]);
+        let error_object = pairing_value(&sources, &["error"]).filter(|value| value.is_object());
+        let mut error_sources = sources.clone();
+        if let Some(error) = error_object {
+            error_sources.insert(0, error);
+        }
+        let error_code = pairing_string(
+            &error_sources,
+            &[
+                "error_code",
+                "errorCode",
+                "last_error_code",
+                "lastErrorCode",
+            ],
+        )
+        .or_else(|| {
+            error_object.and_then(|error| {
+                pairing_string(&[error], &["code", "reason"]).map(|code| {
+                    if code.contains(' ') {
+                        code.trim().to_ascii_lowercase().replace(' ', "_")
+                    } else {
+                        code
+                    }
+                })
+            })
+        });
+        let error_message = pairing_string(
+            &error_sources,
+            &[
+                "error_message",
+                "errorMessage",
+                "last_error",
+                "lastError",
+                "message",
+            ],
+        )
+        .or_else(|| {
+            pairing_value(&sources, &["error"]).and_then(|error| match error {
+                Value::String(text) => {
+                    let trimmed = text.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                }
+                _ => None,
+            })
+        });
+        let device_name = pairing_string(
+            &sources,
+            &[
+                "device_name",
+                "deviceName",
+                "companion_device_name",
+                "companionDeviceName",
+            ],
+        );
+        let linked_device_name = pairing_string(
+            &sources,
+            &[
+                "linked_device_name",
+                "linkedDeviceName",
+                "linked_label",
+                "linkedLabel",
+                "linked_device",
+                "linkedDevice",
+            ],
+        );
+        if phase.is_none()
+            && active.is_none()
+            && code.is_none()
+            && phone_number.is_none()
+            && expires_at.is_none()
+            && retryable.is_none()
+            && error_code.is_none()
+            && error_message.is_none()
+            && device_name.is_none()
+            && linked_device_name.is_none()
+        {
+            return None;
+        }
+        Some(Self {
+            phase,
+            active,
+            code,
+            phone_number,
+            expires_at,
+            retryable,
+            error_code,
+            error_message,
+            device_name,
+            linked_device_name,
+        })
+    }
+
+    /// Parse a standalone `/pairing` response (or event data). Accepts a bare
+    /// pairing object or one wrapped in `{ "pairing": { ... } }`.
+    #[must_use]
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let mut nested: Vec<&Value> = Vec::new();
+        for key in ["pairing", "pairing_state", "pairingState", "data"] {
+            if let Some(inner) = value.get(key).filter(|inner| inner.is_object()) {
+                nested.push(inner);
+            }
+        }
+        Self::from_sources(&nested, value)
+    }
+
+    /// Extract pairing fields embedded in a bridge status response.
+    #[must_use]
+    pub fn from_status(status: &BridgeStatus) -> Option<Self> {
+        let extra = Value::Object(status.extra.clone());
+        let mut nested: Vec<&Value> = Vec::new();
+        for key in ["pairing", "pairing_state", "pairingState"] {
+            if let Some(inner) = status.extra.get(key).filter(|inner| inner.is_object()) {
+                nested.push(inner);
+            }
+        }
+        Self::from_sources(&nested, &extra)
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -983,6 +1202,86 @@ impl BridgeClient {
 
     pub async fn session_status(&self, user_id: Uuid) -> Result<BridgeStatus, BridgeError> {
         self.get(&self.session_path(user_id, "status")).await
+    }
+
+    /// Ask the bridge for the current pairing state. Prefers the pairing
+    /// fields embedded in `/status`; falls back to the optional
+    /// `/pairing` route on newer sidecars and treats 404/405 as "not exposed".
+    pub async fn session_pairing(
+        &self,
+        user_id: Uuid,
+    ) -> Result<Option<BridgePairing>, BridgeError> {
+        let status = self.session_status(user_id).await?;
+        if let Some(pairing) = BridgePairing::from_status(&status) {
+            return Ok(Some(pairing));
+        }
+        self.session_pairing_route(user_id).await
+    }
+
+    /// Optional `GET /sessions/:user/pairing` route on newer bridges. Old
+    /// bridges answer 404/405, which is reported as `Ok(None)`.
+    pub async fn session_pairing_route(
+        &self,
+        user_id: Uuid,
+    ) -> Result<Option<BridgePairing>, BridgeError> {
+        match self
+            .get::<Value>(&self.session_path(user_id, "pairing"))
+            .await
+        {
+            Ok(value) => Ok(BridgePairing::from_json(&value)),
+            Err(error) if bridge_route_missing(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Expected bridge refresh endpoint: `POST /sessions/:user/pairing/refresh`
+    /// with the same body as `/start` (including `phone_number`/`replace`),
+    /// answering a status object. Returns `Ok(None)` on old bridges that do
+    /// not have the route so the server can fall back to stop + start.
+    pub async fn refresh_session_pairing(
+        &self,
+        user_id: Uuid,
+        event_url: &str,
+        internal_base_url: &str,
+        phone_number: Option<&str>,
+        replace: bool,
+    ) -> Result<Option<BridgeStatus>, BridgeError> {
+        let body = StartSessionRequest {
+            event_url: event_url.to_owned(),
+            internal_base_url: internal_base_url.to_owned(),
+            phone_number: phone_number.map(ToOwned::to_owned),
+            replace,
+        };
+        let response = self
+            .http
+            .post(self.session_path(user_id, "pairing/refresh"))
+            .json(&body)
+            .send()
+            .await?;
+        let status = response.status().as_u16();
+        if matches!(status, 404 | 405) {
+            return Ok(None);
+        }
+        if !response.status().is_success() {
+            return Err(response_error(response).await);
+        }
+        let value = response
+            .json::<Value>()
+            .await
+            .map_err(BridgeError::Transport)?;
+        let status_value = value
+            .get("status")
+            .filter(|inner| inner.is_object())
+            .cloned()
+            .unwrap_or(value);
+        let status = serde_json::from_value::<BridgeStatus>(status_value).map_err(|error| {
+            BridgeError::Rejected {
+                status: 502,
+                code: Some("bridge_bad_response".to_owned()),
+                message: Some(error.to_string()),
+            }
+        })?;
+        Ok(Some(status))
     }
 
     /// Ask the bridge for a contact or group's current avatar URL.
@@ -2143,6 +2442,17 @@ pub async fn propagate_chat_mute(
 /// Turn a failed response into a typed error, keeping the bridge's
 /// `{error:{code,message}}` envelope. A body that is not an envelope (a proxy
 /// page, an empty reply) still becomes `Status` with just the HTTP code.
+fn bridge_route_missing(error: &BridgeError) -> bool {
+    matches!(
+        error,
+        BridgeError::Status { status: 404 | 405 }
+            | BridgeError::Rejected {
+                status: 404 | 405,
+                ..
+            }
+    )
+}
+
 async fn response_error(response: reqwest::Response) -> BridgeError {
     let status = response.status().as_u16();
     let envelope = response.json::<Value>().await.ok();
@@ -2998,5 +3308,65 @@ mod tests {
         assert_eq!(calls[1].1["duration_seconds"], 86_400);
         assert!(calls[1].1.get("sender_remote_id").is_none());
         assert_eq!(calls[1].1["from_me"], true);
+    }
+
+    #[test]
+    fn bridge_pairing_parser_accepts_flat_and_nested_fields() {
+        let status: BridgeStatus = serde_json::from_value(serde_json::json!({
+            "state": "pairing",
+            "pairing_phase": "code_ready",
+            "pairing_code": "FLAT2345",
+            "pairing_phone_number": "420777123456",
+            "pairing_expires_at": "2027-01-01T00:01:00Z",
+            "deviceName": "Android (ppipac)",
+            "linkedLabel": "Phone",
+            "retryable": false
+        }))
+        .expect("status");
+        let pairing = BridgePairing::from_status(&status).expect("pairing");
+        assert_eq!(pairing.phase.as_deref(), Some("code_ready"));
+        assert_eq!(pairing.code.as_deref(), Some("FLAT2345"));
+        assert_eq!(pairing.phone_number.as_deref(), Some("420777123456"));
+        assert_eq!(pairing.expires_at.as_deref(), Some("2027-01-01T00:01:00Z"));
+        assert_eq!(pairing.device_name.as_deref(), Some("Android (ppipac)"));
+        assert_eq!(pairing.linked_device_name.as_deref(), Some("Phone"));
+        assert_eq!(pairing.retryable, Some(false));
+
+        let nested: BridgeStatus = serde_json::from_value(serde_json::json!({
+            "state": "error",
+            "last_error": null,
+            "updated_at": "2027-01-01T00:00:00Z",
+            "pairing": {
+                "status": "failed",
+                "error": {
+                    "code": "pairing_expired",
+                    "message": "The pairing code expired."
+                },
+                "linkedDeviceName": "Phone"
+            }
+        }))
+        .expect("status");
+        let pairing = BridgePairing::from_status(&nested).expect("pairing");
+        assert_eq!(pairing.phase.as_deref(), Some("failed"));
+        assert_eq!(pairing.error_code.as_deref(), Some("pairing_expired"));
+        assert_eq!(
+            pairing.error_message.as_deref(),
+            Some("The pairing code expired.")
+        );
+        assert_eq!(pairing.linked_device_name.as_deref(), Some("Phone"));
+
+        let standalone = BridgePairing::from_json(&serde_json::json!({
+            "data": {
+                "state": "pairing",
+                "pairingCode": "CAME5678",
+                "expiresAt": "2027-01-01T00:01:00Z"
+            }
+        }))
+        .expect("standalone");
+        assert_eq!(standalone.code.as_deref(), Some("CAME5678"));
+        assert_eq!(
+            standalone.expires_at.as_deref(),
+            Some("2027-01-01T00:01:00Z")
+        );
     }
 }

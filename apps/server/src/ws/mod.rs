@@ -139,7 +139,10 @@ pub async fn handler(
     State(state): State<Arc<AppState>>,
 ) -> Result<Response, AppError> {
     let hub = state.ws.clone();
-    Ok(ws.on_upgrade(move |socket| handle_socket(socket, hub, user_id, token_hash, compact)))
+    let boot_state = Arc::clone(&state);
+    Ok(ws.on_upgrade(move |socket| {
+        handle_socket(socket, hub, boot_state, user_id, token_hash, compact)
+    }))
 }
 
 /// Filter `raw_metadata` on message event payloads for a compact socket using
@@ -177,6 +180,7 @@ fn compact_event_payload(payload: &str) -> String {
 async fn handle_socket(
     mut socket: WebSocket,
     hub: WsHub,
+    state: Arc<AppState>,
     user_id: Uuid,
     token_hash: [u8; 32],
     compact: bool,
@@ -195,6 +199,24 @@ async fn handle_socket(
     }
 
     let mut events = hub.subscribe();
+    // Replay the current per-user pairing state/code after `ready`, so a
+    // reloaded or reconnected client recovers a still-valid code without
+    // opening a new bridge socket.
+    match crate::api::whatsapp_pairing_replay_events(&state, user_id).await {
+        Ok(replay) => {
+            for payload in replay {
+                if send_json(&mut socket, &payload).await.is_err() {
+                    return;
+                }
+            }
+        }
+        Err(error) => {
+            tracing::debug!(
+                code = error.code(),
+                "could not replay WhatsApp pairing state on WebSocket connect"
+            );
+        }
+    }
     let mut revocations = hub.subscribe_revocations();
     loop {
         tokio::select! {

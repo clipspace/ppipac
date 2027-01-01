@@ -42,8 +42,8 @@ use crate::auth::{self, ValidSession};
 use crate::bridge::{
     propagate_chat_mute, AccountLoginCaptcha, AccountLoginQrStartRequest, AccountLoginStartRequest,
     AccountLoginVerifyRequest, AccountSendRequest, AccountStartRequest, BridgeDirectChatRequest,
-    BridgeDirectoryContact, BridgeGroupMetadata, BridgeMedia, BridgeReplySnapshot, BridgeStatus,
-    MuteResult, SendMessageRequest,
+    BridgeDirectoryContact, BridgeGroupMetadata, BridgeMedia, BridgePairing, BridgeReplySnapshot,
+    BridgeStatus, MuteResult, SendMessageRequest,
 };
 use crate::contact_names::{
     is_non_person_jid, valid_contact_name, valid_sender_label, valid_sender_phone_label,
@@ -65,8 +65,8 @@ use crate::models::{
     NewChat, NewContactSync, NewMedia, NewMessage, NewPoll, NotificationLevel,
     PinnedMessageSummary, Poll, PollOption, PollTotal, PollVoter, QuotedMessageSnapshot, Reminder,
     ScheduledMessage, ScheduledStatus, SearchChatHit, Source, StorageMode, User, UserRole, Vault,
-    WhatsAppConnectionState, WhatsAppStatus, QUOTED_SNAPSHOT_METADATA_KEY,
-    REPLY_TO_REMOTE_ID_METADATA_KEY,
+    WhatsAppConnectionState, WhatsAppPairing, WhatsAppPairingPhase, WhatsAppStatus,
+    QUOTED_SNAPSHOT_METADATA_KEY, REPLY_TO_REMOTE_ID_METADATA_KEY,
 };
 use crate::rules::{self, ActionSet, ConditionSet, Rule, RuleDraft, RulePatch, RuleRun};
 use crate::search::{SearchDocument, SearchFilters};
@@ -439,6 +439,13 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/messages/{id}/poll/close", post(close_message_poll))
         .route("/whatsapp/session", post(start_whatsapp))
         .route("/whatsapp/status", get(whatsapp_status))
+        .route("/whatsapp/pairing", get(get_whatsapp_pairing))
+        .route("/whatsapp/pairing/refresh", post(refresh_whatsapp_pairing))
+        .route(
+            "/whatsapp/pairing/subscribe",
+            post(subscribe_whatsapp_pairing),
+        )
+        .route("/whatsapp/pairing/abandon", post(stop_whatsapp))
         .route("/whatsapp/stop", post(stop_whatsapp))
         .route("/whatsapp/logout", post(logout_whatsapp))
         .route("/whatsapp/contacts", get(whatsapp_contacts))
@@ -17794,6 +17801,888 @@ async fn apply_whatsapp_connection_status(
     Ok(true)
 }
 
+const WHATSAPP_PAIRING_CODE_TTL: chrono::Duration = chrono::Duration::seconds(60);
+/// Bound on a bridge start waiting for the first pairing code / handshake.
+const WHATSAPP_PAIRING_START_TIMEOUT: chrono::Duration = chrono::Duration::seconds(60);
+/// Explicit `/pairing/refresh` is throttled so a double-tap cannot churn
+/// sockets; the normal client refresh runs once per ~45 s code.
+const WHATSAPP_PAIRING_REFRESH_COOLDOWN_MS: u64 = 2_000;
+
+fn whatsapp_pairing_error_message(code: &str) -> String {
+    match code {
+        "pairing_expired" => "The pairing code expired. Get a new code.".to_owned(),
+        "pairing_timeout" => {
+            "WhatsApp did not return a pairing code in time. Try again.".to_owned()
+        }
+        "already_linked" => {
+            "This WhatsApp account is already linked. Unlink it or request replacement pairing."
+                .to_owned()
+        }
+        "unsupported" => "Phone-number pairing is not available for this account.".to_owned(),
+        "pairing_rate_limited" => {
+            "WhatsApp is limiting pairing right now. Wait a few minutes, or scan the QR code."
+                .to_owned()
+        }
+        "pairing_wrong_number" => {
+            "WhatsApp did not accept this number. Check the number and country code.".to_owned()
+        }
+        "pairing_rejected" => {
+            "WhatsApp refused the pairing request. Try again in a few minutes, or scan the QR code."
+                .to_owned()
+        }
+        "pairing_unavailable" => {
+            "WhatsApp did not return a pairing code. Scan the QR code instead.".to_owned()
+        }
+        "device_removed" => {
+            "WhatsApp removed this device from another phone. Link it again.".to_owned()
+        }
+        "logged_out" => "WhatsApp logged this device out. Link it again.".to_owned(),
+        "network" => "The connection to WhatsApp dropped. Try again.".to_owned(),
+        _ => "Pairing did not complete. Try again with a fresh code.".to_owned(),
+    }
+}
+
+fn normalize_whatsapp_pairing_error_code(raw: Option<&str>) -> Option<String> {
+    let raw = raw?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let lower = raw.to_ascii_lowercase().replace([' ', '-'], "_");
+    let normalized = match lower.as_str() {
+        "pairing_expired" | "expired" | "code_expired" | "pairing_code_expired" => {
+            "pairing_expired"
+        }
+        "pairing_timeout" | "timeout" | "timed_out" | "handshake_timeout" => "pairing_timeout",
+        "already_linked" | "already_linked_account" | "linked_already" => "already_linked",
+        "unsupported" | "not_supported" | "pairing_not_supported" | "unsupported_capability" => {
+            "unsupported"
+        }
+        "pairing_rate_limited" | "rate_limited" | "too_many_requests" => "pairing_rate_limited",
+        "pairing_wrong_number" | "wrong_number" | "invalid_number" => "pairing_wrong_number",
+        "pairing_rejected" | "rejected" | "forbidden" | "unauthorized" => "pairing_rejected",
+        "pairing_unavailable"
+        | "unavailable"
+        | "bridge_unavailable"
+        | "pairing_not_available"
+        | "locked"
+        | "vault_locked" => "pairing_unavailable",
+        "device_removed" => "device_removed",
+        "logged_out" | "logout" => "logged_out",
+        "network" | "disconnected" => "network",
+        other if other.contains("expired") => "pairing_expired",
+        other if other.contains("timeout") => "pairing_timeout",
+        other if other.contains("already") && other.contains("linked") => "already_linked",
+        other if other.contains("unsupported") => "unsupported",
+        other if other.contains("rate_limit") => "pairing_rate_limited",
+        other if other.starts_with("pairing_") => other,
+        _ => "pairing_unavailable",
+    };
+    Some(normalized.to_owned())
+}
+
+fn whatsapp_pairing_error_retryable(code: &str) -> bool {
+    !matches!(code, "already_linked" | "unsupported")
+}
+
+fn whatsapp_pairing_phase_from_bridge(raw: Option<&str>) -> Option<WhatsAppPairingPhase> {
+    let raw = raw?.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    match raw.as_str() {
+        "idle" | "none" | "cleared" => Some(WhatsAppPairingPhase::Idle),
+        "starting" | "requesting" | "pending" | "connecting" | "awaiting_handshake" => {
+            Some(WhatsAppPairingPhase::Starting)
+        }
+        "code_ready"
+        | "code"
+        | "pairing_code"
+        | "awaiting_code"
+        | "awaiting_confirmation"
+        | "ready" => Some(WhatsAppPairingPhase::CodeReady),
+        "qr" | "awaiting_scan" | "scan_qr" => Some(WhatsAppPairingPhase::Qr),
+        "linked" | "connected" | "paired" => Some(WhatsAppPairingPhase::Linked),
+        "expired" | "pairing_expired" | "code_expired" => Some(WhatsAppPairingPhase::Expired),
+        "failed" | "error" | "timeout" | "pairing_timeout" => Some(WhatsAppPairingPhase::Failed),
+        "abandoned" | "stopped" | "cancelled" | "canceled" => Some(WhatsAppPairingPhase::Abandoned),
+        "unavailable" | "pairing_unavailable" | "disconnected" => {
+            Some(WhatsAppPairingPhase::Unavailable)
+        }
+        _ => None,
+    }
+}
+
+fn parse_whatsapp_pairing_timestamp(raw: Option<&str>) -> Option<DateTime<Utc>> {
+    let raw = raw?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Ok(parsed) = DateTime::parse_from_rfc3339(raw) {
+        return Some(parsed.with_timezone(&Utc));
+    }
+    let number = raw.parse::<i64>().ok()?;
+    if number > 10_000_000_000 {
+        DateTime::from_timestamp_millis(number)
+    } else {
+        DateTime::from_timestamp(number, 0)
+    }
+}
+
+fn pairing_failed_preserving(
+    source: &WhatsAppPairing,
+    code: &str,
+    message: Option<&str>,
+    now: DateTime<Utc>,
+) -> WhatsAppPairing {
+    let phase = if code == "pairing_expired" {
+        WhatsAppPairingPhase::Expired
+    } else {
+        WhatsAppPairingPhase::Failed
+    };
+    WhatsAppPairing {
+        phase,
+        active: false,
+        code: None,
+        phone_number: source.phone_number.clone(),
+        expires_at: None,
+        retryable: whatsapp_pairing_error_retryable(code),
+        error: Some(
+            message
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| whatsapp_pairing_error_message(code)),
+        ),
+        error_code: Some(code.to_owned()),
+        device_name: source.device_name.clone(),
+        linked_device_name: source.linked_device_name.clone(),
+        updated_at: now,
+    }
+}
+
+fn pairing_failure_for_status(
+    code: &str,
+    message: Option<&str>,
+    now: DateTime<Utc>,
+) -> WhatsAppPairing {
+    let base = WhatsAppPairing::idle(now);
+    pairing_failed_preserving(&base, code, message, now)
+}
+
+fn pairing_from_bridge_fields(
+    bridge: &BridgePairing,
+    stored: &WhatsAppPairing,
+    now: DateTime<Utc>,
+) -> Option<WhatsAppPairing> {
+    let device_name = bridge
+        .device_name
+        .clone()
+        .or_else(|| stored.device_name.clone());
+    let linked_device_name = bridge
+        .linked_device_name
+        .clone()
+        .or_else(|| stored.linked_device_name.clone());
+    let phone_number = bridge
+        .phone_number
+        .clone()
+        .or_else(|| stored.phone_number.clone());
+    let raw_phase = bridge
+        .phase
+        .as_deref()
+        .and_then(|raw| whatsapp_pairing_phase_from_bridge(Some(raw)));
+    let explicit_error = bridge
+        .error_code
+        .as_deref()
+        .and_then(|raw| normalize_whatsapp_pairing_error_code(Some(raw)));
+    if raw_phase != Some(WhatsAppPairingPhase::Linked) {
+        if let Some(code) = explicit_error.as_deref() {
+            let mut failed =
+                pairing_failed_preserving(stored, code, bridge.error_message.as_deref(), now);
+            if phone_number.is_some() {
+                failed.phone_number = phone_number;
+            }
+            failed.device_name = device_name;
+            failed.linked_device_name = linked_device_name;
+            return Some(failed);
+        }
+    }
+    if let Some(phase) = raw_phase {
+        match phase {
+            WhatsAppPairingPhase::Idle => return Some(WhatsAppPairing::idle(now)),
+            WhatsAppPairingPhase::Linked => {
+                return Some(WhatsAppPairing::linked(
+                    phone_number,
+                    device_name,
+                    linked_device_name,
+                    now,
+                ));
+            }
+            WhatsAppPairingPhase::Abandoned => {
+                return Some(WhatsAppPairing::abandoned(
+                    phone_number,
+                    device_name,
+                    linked_device_name,
+                    now,
+                ));
+            }
+            WhatsAppPairingPhase::Unavailable => {
+                return Some(WhatsAppPairing::unavailable(
+                    phone_number,
+                    device_name,
+                    linked_device_name,
+                    now,
+                ));
+            }
+            WhatsAppPairingPhase::Expired => {
+                let mut failed = pairing_failed_preserving(stored, "pairing_expired", None, now);
+                failed.phone_number = phone_number;
+                failed.device_name = device_name;
+                failed.linked_device_name = linked_device_name;
+                return Some(failed);
+            }
+            WhatsAppPairingPhase::Failed => {
+                let code = explicit_error.unwrap_or_else(|| {
+                    normalize_whatsapp_pairing_error_code(bridge.error_message.as_deref())
+                        .unwrap_or_else(|| "pairing_unavailable".to_owned())
+                });
+                let mut failed =
+                    pairing_failed_preserving(stored, &code, bridge.error_message.as_deref(), now);
+                failed.phone_number = phone_number;
+                failed.device_name = device_name;
+                failed.linked_device_name = linked_device_name;
+                return Some(failed);
+            }
+            WhatsAppPairingPhase::CodeReady => {
+                if let Some(code) = bridge
+                    .code
+                    .clone()
+                    .map(|code| code.trim().to_owned())
+                    .filter(|code| !code.is_empty())
+                {
+                    let expires_at = parse_whatsapp_pairing_timestamp(bridge.expires_at.as_deref())
+                        .or_else(|| {
+                            (stored.phase == WhatsAppPairingPhase::CodeReady)
+                                .then_some(stored.expires_at)
+                                .flatten()
+                        })
+                        .unwrap_or_else(|| now + WHATSAPP_PAIRING_CODE_TTL);
+                    if expires_at <= now {
+                        let mut failed =
+                            pairing_failed_preserving(stored, "pairing_expired", None, now);
+                        failed.phone_number = phone_number;
+                        failed.device_name = device_name;
+                        failed.linked_device_name = linked_device_name;
+                        return Some(failed);
+                    }
+                    let phone = phone_number
+                        .or_else(|| stored.phone_number.clone())
+                        .unwrap_or_default();
+                    return Some(WhatsAppPairing::code_ready(
+                        code,
+                        phone,
+                        expires_at,
+                        device_name,
+                        linked_device_name,
+                        now,
+                    ));
+                }
+                let same_phone = match (phone_number.as_deref(), stored.phone_number.as_deref()) {
+                    (Some(left), Some(right)) => {
+                        pairing_phone_digits(left) == pairing_phone_digits(right)
+                    }
+                    (None, _) => true,
+                    (Some(_), None) => false,
+                };
+                if stored.has_valid_code(now) && same_phone {
+                    return Some(stored.clone());
+                }
+                let expires_at = parse_whatsapp_pairing_timestamp(bridge.expires_at.as_deref())
+                    .or(stored.expires_at)
+                    .unwrap_or(now + WHATSAPP_PAIRING_START_TIMEOUT);
+                return Some(WhatsAppPairing::starting(
+                    phone_number,
+                    device_name,
+                    Some(expires_at),
+                    now,
+                ));
+            }
+            WhatsAppPairingPhase::Starting => {
+                let expires_at = parse_whatsapp_pairing_timestamp(bridge.expires_at.as_deref())
+                    .or(stored.expires_at)
+                    .unwrap_or(now + WHATSAPP_PAIRING_START_TIMEOUT);
+                return Some(WhatsAppPairing::starting(
+                    phone_number,
+                    device_name,
+                    Some(expires_at),
+                    now,
+                ));
+            }
+            WhatsAppPairingPhase::Qr => {
+                return Some(WhatsAppPairing {
+                    phase: WhatsAppPairingPhase::Qr,
+                    active: true,
+                    code: None,
+                    phone_number: None,
+                    expires_at: parse_whatsapp_pairing_timestamp(bridge.expires_at.as_deref()),
+                    retryable: false,
+                    error: None,
+                    error_code: None,
+                    device_name,
+                    linked_device_name,
+                    updated_at: now,
+                });
+            }
+        }
+    }
+    if let Some(code) = bridge
+        .code
+        .clone()
+        .map(|code| code.trim().to_owned())
+        .filter(|code| !code.is_empty())
+    {
+        let expires_at = parse_whatsapp_pairing_timestamp(bridge.expires_at.as_deref())
+            .or(stored.expires_at)
+            .unwrap_or_else(|| now + WHATSAPP_PAIRING_CODE_TTL);
+        if expires_at <= now {
+            let mut failed = pairing_failed_preserving(stored, "pairing_expired", None, now);
+            failed.phone_number = phone_number;
+            failed.device_name = device_name;
+            failed.linked_device_name = linked_device_name;
+            return Some(failed);
+        }
+        let phone = phone_number.unwrap_or_default();
+        return Some(WhatsAppPairing::code_ready(
+            code,
+            phone,
+            expires_at,
+            device_name,
+            linked_device_name,
+            now,
+        ));
+    }
+    if bridge.active == Some(false) && stored.active {
+        return Some(WhatsAppPairing::unavailable(
+            phone_number,
+            device_name,
+            linked_device_name,
+            now,
+        ));
+    }
+    if device_name != stored.device_name || linked_device_name != stored.linked_device_name {
+        let mut updated = stored.clone();
+        updated.device_name = device_name;
+        updated.linked_device_name = linked_device_name;
+        updated.updated_at = now;
+        return Some(updated);
+    }
+    None
+}
+
+fn expire_whatsapp_pairing_if_needed(
+    pairing: &WhatsAppPairing,
+    now: DateTime<Utc>,
+) -> Option<WhatsAppPairing> {
+    if !matches!(
+        pairing.phase,
+        WhatsAppPairingPhase::Starting | WhatsAppPairingPhase::CodeReady | WhatsAppPairingPhase::Qr
+    ) {
+        return None;
+    }
+    let expires_at = pairing.expires_at?;
+    if expires_at > now {
+        return None;
+    }
+    let code = if pairing.phase == WhatsAppPairingPhase::Starting {
+        "pairing_timeout"
+    } else {
+        "pairing_expired"
+    };
+    Some(pairing_failed_preserving(pairing, code, None, now))
+}
+
+async fn save_whatsapp_pairing(
+    state: &AppState,
+    user_id: Uuid,
+    pairing: &WhatsAppPairing,
+) -> Result<(), AppError> {
+    state
+        .db
+        .upsert_whatsapp_pairing(user_id, pairing, &state.boot_id.to_string())
+        .await
+}
+
+fn whatsapp_pairing_state_event(pairing: &WhatsAppPairing) -> Value {
+    json!({"type": "whatsapp.pairing_state", "data": pairing})
+}
+
+fn whatsapp_pairing_code_event(pairing: &WhatsAppPairing, now: DateTime<Utc>) -> Option<Value> {
+    if !pairing.has_valid_code(now) {
+        return None;
+    }
+    let code = pairing.code.as_deref()?;
+    let phone_number = pairing.phone_number.as_deref().unwrap_or_default();
+    let expires_at = pairing.expires_at?;
+    Some(json!({
+        "type": "whatsapp.pairing_code",
+        "data": {
+            "code": code,
+            "phone_number": phone_number,
+            "expires_at": expires_at,
+            "phase": pairing.phase.as_str(),
+            "retryable": pairing.retryable,
+            "device_name": pairing.device_name,
+            "linked_device_name": pairing.linked_device_name,
+        }
+    }))
+}
+
+fn whatsapp_pairing_events(pairing: &WhatsAppPairing, now: DateTime<Utc>) -> Vec<Value> {
+    let mut events = vec![whatsapp_pairing_state_event(pairing)];
+    if let Some(code_event) = whatsapp_pairing_code_event(pairing, now) {
+        events.push(code_event);
+    }
+    events
+}
+
+fn broadcast_whatsapp_pairing(
+    state: &AppState,
+    user_id: Uuid,
+    pairing: &WhatsAppPairing,
+    now: DateTime<Utc>,
+) {
+    for event in whatsapp_pairing_events(pairing, now) {
+        state.ws.broadcast(user_id, event);
+    }
+}
+
+async fn persist_and_broadcast_whatsapp_pairing(
+    state: &AppState,
+    user_id: Uuid,
+    pairing: &WhatsAppPairing,
+    now: DateTime<Utc>,
+) -> Result<(), AppError> {
+    save_whatsapp_pairing(state, user_id, pairing).await?;
+    broadcast_whatsapp_pairing(state, user_id, pairing, now);
+    Ok(())
+}
+
+fn spawn_whatsapp_pairing_expiry(
+    state: &Arc<AppState>,
+    user_id: Uuid,
+    code: Option<String>,
+    expires_at: DateTime<Utc>,
+) {
+    let started_at = now();
+    if expires_at <= started_at {
+        return;
+    }
+    let wait = (expires_at - started_at).to_std().unwrap_or(Duration::ZERO);
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        tokio::time::sleep(wait).await;
+        let lock = state.whatsapp_pairing_lock(user_id).await;
+        let _guard = lock.lock().await;
+        let stored = match state.db.get_whatsapp_pairing(user_id).await {
+            Ok(Some(stored)) => stored.pairing,
+            _ => return,
+        };
+        if stored.code != code
+            || !matches!(
+                stored.phase,
+                WhatsAppPairingPhase::Starting
+                    | WhatsAppPairingPhase::CodeReady
+                    | WhatsAppPairingPhase::Qr
+            )
+        {
+            return;
+        }
+        let expired_at = now();
+        if stored.expires_at.is_some_and(|expiry| expiry > expired_at) {
+            return;
+        }
+        let Some(expired) = expire_whatsapp_pairing_if_needed(&stored, expired_at) else {
+            return;
+        };
+        if let Err(error) =
+            persist_and_broadcast_whatsapp_pairing(&state, user_id, &expired, expired_at).await
+        {
+            tracing::debug!(error = %error, "could not persist expired WhatsApp pairing");
+        }
+    });
+}
+
+/// Merge a live bridge status into the stored pairing state. Used on reads
+/// (especially after a server restart) and after start/refresh responses.
+fn reconcile_pairing_with_bridge_status(
+    pairing: WhatsAppPairing,
+    live: &BridgeStatus,
+    bridge_fields: Option<&BridgePairing>,
+    now: DateTime<Utc>,
+) -> WhatsAppPairing {
+    let mut current = pairing;
+    let stored_active = matches!(
+        current.phase,
+        WhatsAppPairingPhase::Starting | WhatsAppPairingPhase::CodeReady | WhatsAppPairingPhase::Qr
+    );
+    if let Some(bridge) = bridge_fields {
+        if let Some(mapped) = pairing_from_bridge_fields(bridge, &current, now) {
+            current = mapped;
+        }
+    }
+    match WhatsAppConnectionState::parse(&live.state) {
+        Some(WhatsAppConnectionState::Connected) => {
+            if current.phase != WhatsAppPairingPhase::Linked {
+                current = WhatsAppPairing::linked(
+                    live.phone_number
+                        .clone()
+                        .or_else(|| current.phone_number.clone()),
+                    current.device_name.clone(),
+                    current.linked_device_name.clone(),
+                    now,
+                );
+            }
+        }
+        Some(WhatsAppConnectionState::Error) => {
+            if matches!(
+                current.phase,
+                WhatsAppPairingPhase::Idle
+                    | WhatsAppPairingPhase::Starting
+                    | WhatsAppPairingPhase::CodeReady
+                    | WhatsAppPairingPhase::Qr
+            ) {
+                let code = normalize_whatsapp_pairing_error_code(live.last_error_code.as_deref())
+                    .or_else(|| normalize_whatsapp_pairing_error_code(live.last_error.as_deref()))
+                    .unwrap_or_else(|| "pairing_unavailable".to_owned());
+                current =
+                    pairing_failed_preserving(&current, &code, live.last_error.as_deref(), now);
+            }
+        }
+        Some(WhatsAppConnectionState::Disconnected) if stored_active => {
+            if current.phase != WhatsAppPairingPhase::Unavailable {
+                current = WhatsAppPairing::unavailable(
+                    current.phone_number.clone(),
+                    current.device_name.clone(),
+                    current.linked_device_name.clone(),
+                    now,
+                );
+            }
+        }
+        Some(WhatsAppConnectionState::Pairing)
+            if matches!(current.phase, WhatsAppPairingPhase::Idle) =>
+        {
+            current = WhatsAppPairing::starting(
+                current.phone_number.clone(),
+                current.device_name.clone(),
+                None,
+                now,
+            );
+        }
+        _ => {}
+    }
+    current
+}
+
+/// Live pairing fields for a bridge status. Falls back to the optional
+/// `/sessions/:user/pairing` route when an older/newer bridge keeps pairing
+/// state out of `/status`; missing route and transient errors return `None`.
+async fn bridge_pairing_fields_for_live(
+    state: &AppState,
+    user_id: Uuid,
+    live: &BridgeStatus,
+) -> Option<BridgePairing> {
+    if let Some(fields) = BridgePairing::from_status(live) {
+        return Some(fields);
+    }
+    if WhatsAppConnectionState::parse(&live.state) == Some(WhatsAppConnectionState::Pairing) {
+        match state.bridge.session_pairing_route(user_id).await {
+            Ok(fields) => return fields,
+            Err(_) => {
+                tracing::debug!("could not read live WhatsApp pairing state route");
+            }
+        }
+    }
+    None
+}
+
+async fn pairing_for_bridge_response(
+    state: &AppState,
+    user_id: Uuid,
+    status: &BridgeStatus,
+    previous: &WhatsAppPairing,
+    requested_phone: Option<&str>,
+    now: DateTime<Utc>,
+) -> WhatsAppPairing {
+    if let Some(fields) = bridge_pairing_fields_for_live(state, user_id, status).await {
+        if let Some(mapped) = pairing_from_bridge_fields(&fields, previous, now) {
+            return mapped;
+        }
+    }
+    pairing_for_bridge_status(status, previous, requested_phone, now)
+}
+
+/// Resolve the current pairing state, expiring stale codes, reconciling with
+/// the live sidecar after a restart, and persisting/broadcasting any change.
+async fn current_whatsapp_pairing(
+    state: &Arc<AppState>,
+    user_id: Uuid,
+    announce: bool,
+) -> Result<WhatsAppPairing, AppError> {
+    let stored_row = state.db.get_whatsapp_pairing(user_id).await?;
+    let boot_mismatch = stored_row
+        .as_ref()
+        .is_some_and(|row| row.boot_id != state.boot_id.to_string());
+    let stored = stored_row.as_ref().map(|row| row.pairing.clone());
+    let status = current_whatsapp_status(state, user_id).await?;
+    let now = now();
+    let mut pairing = stored.clone().unwrap_or_else(|| match status.state {
+        WhatsAppConnectionState::Connected => {
+            WhatsAppPairing::linked(status.phone_number.clone(), None, None, now)
+        }
+        WhatsAppConnectionState::Error => {
+            let code = normalize_whatsapp_pairing_error_code(status.last_error_code.as_deref())
+                .unwrap_or_else(|| "pairing_unavailable".to_owned());
+            let mut failed = pairing_failure_for_status(&code, status.last_error.as_deref(), now);
+            failed.phone_number = status.phone_number.clone();
+            failed
+        }
+        _ => WhatsAppPairing::idle(now),
+    });
+    let stored_active = matches!(
+        pairing.phase,
+        WhatsAppPairingPhase::Starting | WhatsAppPairingPhase::CodeReady | WhatsAppPairingPhase::Qr
+    );
+    let should_query_live = stored_active
+        || boot_mismatch
+        || (stored.is_none() && status.state == WhatsAppConnectionState::Pairing);
+    if should_query_live {
+        match live_bridge_whatsapp_status(state, user_id).await {
+            Some(live) => {
+                let bridge_fields = bridge_pairing_fields_for_live(state, user_id, &live).await;
+                pairing = reconcile_pairing_with_bridge_status(
+                    pairing,
+                    &live,
+                    bridge_fields.as_ref(),
+                    now,
+                );
+            }
+            None if boot_mismatch && stored_active => {
+                pairing = WhatsAppPairing::unavailable(
+                    pairing.phone_number.clone(),
+                    pairing.device_name.clone(),
+                    pairing.linked_device_name.clone(),
+                    now,
+                );
+            }
+            None => {}
+        }
+    }
+    if let Some(expired) = expire_whatsapp_pairing_if_needed(&pairing, now) {
+        pairing = expired;
+    }
+    // Defensive invariant: a code-ready row without a usable future code is
+    // never returned as if the person could still type it.
+    if pairing.phase == WhatsAppPairingPhase::CodeReady && !pairing.has_valid_code(now) {
+        pairing = pairing_failed_preserving(&pairing, "pairing_expired", None, now);
+    }
+    if pairing.phase == WhatsAppPairingPhase::Starting
+        && pairing.expires_at.is_some_and(|expiry| expiry <= now)
+    {
+        pairing = pairing_failed_preserving(&pairing, "pairing_timeout", None, now);
+    }
+    let changed = stored.as_ref() != Some(&pairing);
+    if changed
+        || (boot_mismatch && stored.is_some())
+        || (stored_row.is_none() && pairing.phase != WhatsAppPairingPhase::Idle)
+    {
+        save_whatsapp_pairing(state, user_id, &pairing).await?;
+        if announce && changed {
+            broadcast_whatsapp_pairing(state, user_id, &pairing, now);
+        }
+    }
+    if changed {
+        if let (Some(expires_at), Some(code)) = (pairing.expires_at, pairing.code.clone()) {
+            if pairing.has_valid_code(now) {
+                spawn_whatsapp_pairing_expiry(state, user_id, Some(code), expires_at);
+            }
+        }
+    }
+    Ok(pairing)
+}
+
+pub(crate) async fn whatsapp_pairing_replay_events(
+    state: &Arc<AppState>,
+    user_id: Uuid,
+) -> Result<Vec<Value>, AppError> {
+    let lock = state.whatsapp_pairing_lock(user_id).await;
+    let _guard = lock.lock().await;
+    let pairing = current_whatsapp_pairing(state, user_id, false).await?;
+    let now = now();
+    Ok(whatsapp_pairing_events(&pairing, now))
+}
+
+fn pairing_failure_from_bridge_error(error: &crate::bridge::BridgeError) -> (String, String) {
+    use crate::bridge::BridgeError;
+    let code = match error {
+        BridgeError::Rejected {
+            status,
+            code,
+            message,
+        } => {
+            let message_text = message.as_deref().unwrap_or_default().to_ascii_lowercase();
+            if message_text.contains("already linked")
+                || code
+                    .as_deref()
+                    .is_some_and(|code| code.to_ascii_lowercase().contains("already"))
+            {
+                "already_linked".to_owned()
+            } else if *status == 429 {
+                "pairing_rate_limited".to_owned()
+            } else if *status == 501 || *status == 405 {
+                "unsupported".to_owned()
+            } else {
+                normalize_whatsapp_pairing_error_code(code.as_deref())
+                    .unwrap_or_else(|| "pairing_unavailable".to_owned())
+            }
+        }
+        BridgeError::Status { status } => match status {
+            429 => "pairing_rate_limited".to_owned(),
+            405 | 501 => "unsupported".to_owned(),
+            _ => "pairing_unavailable".to_owned(),
+        },
+        BridgeError::Transport(inner) if inner.is_timeout() => "pairing_timeout".to_owned(),
+        BridgeError::Transport(_) => "pairing_unavailable".to_owned(),
+        BridgeError::Config(_) => "pairing_unavailable".to_owned(),
+    };
+    let message = whatsapp_pairing_error_message(&code);
+    (code, message)
+}
+
+fn pairing_error_code_for_app(code: &str) -> &'static str {
+    match code {
+        "already_linked" => "already_linked",
+        "unsupported" => "unsupported",
+        "pairing_timeout" => "pairing_timeout",
+        "pairing_expired" => "pairing_expired",
+        "pairing_rate_limited" => "pairing_rate_limited",
+        "pairing_wrong_number" => "pairing_wrong_number",
+        "pairing_rejected" => "pairing_rejected",
+        _ => "pairing_unavailable",
+    }
+}
+
+fn pairing_error_response(code: &str, message: &str) -> AppError {
+    let app_code = pairing_error_code_for_app(code);
+    match code {
+        "already_linked" => AppError::conflict_code(app_code, message),
+        "unsupported" => AppError::bad_request_code(app_code, message),
+        "pairing_rate_limited" => {
+            AppError::rate_limited(message).with_retry_after(Duration::from_secs(30))
+        }
+        _ => AppError::bad_gateway_code(app_code, message),
+    }
+}
+
+fn pairing_for_bridge_status(
+    status: &BridgeStatus,
+    previous: &WhatsAppPairing,
+    requested_phone: Option<&str>,
+    now: DateTime<Utc>,
+) -> WhatsAppPairing {
+    if let Some(bridge) = BridgePairing::from_status(status) {
+        if let Some(mapped) = pairing_from_bridge_fields(&bridge, previous, now) {
+            return mapped;
+        }
+    }
+    match WhatsAppConnectionState::parse(&status.state) {
+        Some(WhatsAppConnectionState::Connected | WhatsAppConnectionState::Reconnecting) => {
+            WhatsAppPairing::linked(
+                status
+                    .phone_number
+                    .clone()
+                    .or_else(|| previous.phone_number.clone()),
+                previous.device_name.clone(),
+                previous.linked_device_name.clone(),
+                now,
+            )
+        }
+        Some(WhatsAppConnectionState::Error) => {
+            let code = normalize_whatsapp_pairing_error_code(status.last_error_code.as_deref())
+                .or_else(|| normalize_whatsapp_pairing_error_code(status.last_error.as_deref()))
+                .unwrap_or_else(|| "pairing_unavailable".to_owned());
+            let mut failed =
+                pairing_failed_preserving(previous, &code, status.last_error.as_deref(), now);
+            if let Some(phone) = requested_phone {
+                failed.phone_number = Some(phone.to_owned());
+            }
+            failed
+        }
+        Some(WhatsAppConnectionState::Pairing) => {
+            if previous.active
+                && matches!(
+                    previous.phase,
+                    WhatsAppPairingPhase::Starting
+                        | WhatsAppPairingPhase::CodeReady
+                        | WhatsAppPairingPhase::Qr
+                )
+            {
+                previous.clone()
+            } else if let Some(phone) = requested_phone {
+                WhatsAppPairing::starting(
+                    Some(phone.to_owned()),
+                    previous.device_name.clone(),
+                    Some(now + WHATSAPP_PAIRING_START_TIMEOUT),
+                    now,
+                )
+            } else {
+                WhatsAppPairing {
+                    phase: WhatsAppPairingPhase::Qr,
+                    active: true,
+                    code: None,
+                    phone_number: None,
+                    expires_at: None,
+                    retryable: false,
+                    error: None,
+                    error_code: None,
+                    device_name: previous.device_name.clone(),
+                    linked_device_name: previous.linked_device_name.clone(),
+                    updated_at: now,
+                }
+            }
+        }
+        Some(WhatsAppConnectionState::Disconnected) => {
+            if previous.active {
+                WhatsAppPairing::unavailable(
+                    previous.phone_number.clone(),
+                    previous.device_name.clone(),
+                    previous.linked_device_name.clone(),
+                    now,
+                )
+            } else {
+                let code = normalize_whatsapp_pairing_error_code(status.last_error_code.as_deref())
+                    .unwrap_or_else(|| "pairing_unavailable".to_owned());
+                pairing_failed_preserving(previous, &code, status.last_error.as_deref(), now)
+            }
+        }
+        None => pairing_failed_preserving(
+            previous,
+            "pairing_unavailable",
+            status.last_error.as_deref(),
+            now,
+        ),
+    }
+}
+
+fn schedule_whatsapp_pairing_expiry(
+    state: &Arc<AppState>,
+    user_id: Uuid,
+    pairing: &WhatsAppPairing,
+) {
+    if matches!(
+        pairing.phase,
+        WhatsAppPairingPhase::Starting | WhatsAppPairingPhase::CodeReady | WhatsAppPairingPhase::Qr
+    ) {
+        if let Some(expires_at) = pairing.expires_at {
+            spawn_whatsapp_pairing_expiry(state, user_id, pairing.code.clone(), expires_at);
+        }
+    }
+}
+
 /// Optional body for `POST /whatsapp/start`. Older clients send none.
 #[derive(Debug, Default, Deserialize)]
 struct StartWhatsAppInput {
@@ -17819,6 +18708,10 @@ fn normalize_phone_number(raw: &str) -> Result<String, AppError> {
     Ok(digits)
 }
 
+fn pairing_phone_digits(raw: &str) -> String {
+    raw.chars().filter(char::is_ascii_digit).collect()
+}
+
 async fn start_whatsapp(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
@@ -17831,69 +18724,190 @@ async fn start_whatsapp(
     // the server over its direct internal address, not the public domain.
     let base = state.config.internal_url.trim_end_matches('/').to_owned();
     let event_url = format!("{base}/internal/bridge/events");
-    let phone_number = body
-        .as_ref()
-        .and_then(|Json(input)| input.phone_number.as_deref())
+    let input = body.map(|Json(input)| input).unwrap_or_default();
+    let phone_number = input
+        .phone_number
+        .as_deref()
         .map(normalize_phone_number)
         .transpose()?;
-    let restart = phone_number.is_some()
-        || body
-            .as_ref()
-            .is_some_and(|Json(input)| input.restart || input.replace);
-    let live = live_bridge_whatsapp_status(&state, session.user.id).await;
-    let current = current_whatsapp_status(&state, session.user.id).await?;
+    let restart = input.restart;
+    let replace = input.replace;
+    let user_id = session.user.id;
+    let lock = state.whatsapp_pairing_lock(user_id).await;
+    let _guard = lock.lock().await;
+    let started_at = now();
+    let current_pairing = current_whatsapp_pairing(&state, user_id, true).await?;
+    let current_status = current_whatsapp_status(&state, user_id).await?;
+    let live = live_bridge_whatsapp_status(&state, user_id).await;
+    let effective_state = live
+        .as_ref()
+        .and_then(|status| WhatsAppConnectionState::parse(&status.state))
+        .unwrap_or(current_status.state);
+    let linked = matches!(
+        effective_state,
+        WhatsAppConnectionState::Connected | WhatsAppConnectionState::Reconnecting
+    ) || current_pairing.phase == WhatsAppPairingPhase::Linked;
 
-    let bridge_status = if let Some(phone) = phone_number.as_deref() {
-        // Explicit phone-number pairing: stop any old socket and ask the
-        // bridge to replace old linked credentials so a fresh code can be
-        // issued. Automatic reconnects never take this path.
-        if let Err(error) = state.bridge.stop_session(session.user.id).await {
-            let error: AppError = error.into();
-            tracing::debug!(code = error.code(), "bridge stop before pairing failed");
+    if let Some(phone) = phone_number.as_deref() {
+        if linked && !replace {
+            let mut failed =
+                pairing_failed_preserving(&current_pairing, "already_linked", None, started_at);
+            failed.phone_number = Some(phone.to_owned());
+            persist_and_broadcast_whatsapp_pairing(&state, user_id, &failed, started_at).await?;
+            let message = whatsapp_pairing_error_message("already_linked");
+            return Err(pairing_error_response("already_linked", &message));
         }
-        state
+        let same_phone = current_pairing
+            .phone_number
+            .as_deref()
+            .is_some_and(|stored| pairing_phone_digits(stored) == phone);
+        let starting_fresh = current_pairing.phase == WhatsAppPairingPhase::Starting
+            && current_pairing.active
+            && current_pairing.updated_at + WHATSAPP_PAIRING_START_TIMEOUT > started_at;
+        if !restart
+            && !replace
+            && same_phone
+            && (current_pairing.has_valid_code(started_at) || starting_fresh)
+        {
+            // Idempotent within the valid code window: replay the current code
+            // instead of stopping the socket and asking WhatsApp for another.
+            broadcast_whatsapp_pairing(&state, user_id, &current_pairing, started_at);
+            return Ok((
+                StatusCode::ACCEPTED,
+                Json(json!({"status": current_status, "pairing": current_pairing})),
+            ));
+        }
+        // Explicit restart/replace, or replacing an expired/abandoned/different
+        // attempt, tears down the old socket before asking for a fresh code.
+        // A first pairing on a fresh account sends no stop at all.
+        let had_prior_attempt = !matches!(
+            current_pairing.phase,
+            WhatsAppPairingPhase::Idle | WhatsAppPairingPhase::Linked
+        ) || current_pairing.code.is_some();
+        if restart || replace || had_prior_attempt {
+            if let Err(error) = state.bridge.stop_session(user_id).await {
+                let error: AppError = error.into();
+                tracing::debug!(code = error.code(), "bridge stop before pairing failed");
+            }
+        }
+        let mut starting = WhatsAppPairing::starting(
+            Some(phone.to_owned()),
+            current_pairing.device_name.clone(),
+            Some(started_at + WHATSAPP_PAIRING_START_TIMEOUT),
+            started_at,
+        );
+        starting.linked_device_name = current_pairing.linked_device_name.clone();
+        persist_and_broadcast_whatsapp_pairing(&state, user_id, &starting, started_at).await?;
+        schedule_whatsapp_pairing_expiry(&state, user_id, &starting);
+        match state
             .bridge
-            .start_session(session.user.id, &event_url, &base, Some(phone), true)
-            .await?
-    } else if restart {
-        // A fresh code/QR needs a fresh unregistered socket. Never stop a
-        // live connected session just because the persisted row is stale.
-        let effective_state = live
-            .as_ref()
-            .and_then(|status| WhatsAppConnectionState::parse(&status.state))
-            .unwrap_or(current.state);
-        if effective_state != WhatsAppConnectionState::Connected {
-            if let Err(error) = state.bridge.stop_session(session.user.id).await {
+            .start_session(user_id, &event_url, &base, Some(phone), replace)
+            .await
+        {
+            Ok(bridge_status) => {
+                let status = whatsapp_status_from_bridge(&bridge_status);
+                if store_bridge_response_whatsapp_status(&state, user_id, &status).await? {
+                    state
+                        .ws
+                        .broadcast(user_id, json!({"type": "whatsapp.status", "data": &status}));
+                }
+                let pairing = pairing_for_bridge_response(
+                    &state,
+                    user_id,
+                    &bridge_status,
+                    &starting,
+                    Some(phone),
+                    now(),
+                )
+                .await;
+                persist_and_broadcast_whatsapp_pairing(&state, user_id, &pairing, now()).await?;
+                schedule_whatsapp_pairing_expiry(&state, user_id, &pairing);
+                Ok((
+                    StatusCode::ACCEPTED,
+                    Json(json!({"status": status, "pairing": pairing})),
+                ))
+            }
+            Err(error) => {
+                let (code, message) = pairing_failure_from_bridge_error(&error);
+                let failed = pairing_failed_preserving(&starting, &code, Some(&message), now());
+                persist_and_broadcast_whatsapp_pairing(&state, user_id, &failed, now()).await?;
+                Err(pairing_error_response(&code, &message))
+            }
+        }
+    } else {
+        let restart_any = restart || replace;
+        let keep_connected =
+            restart_any && effective_state == WhatsAppConnectionState::Connected && !replace;
+        let mut base_pairing = current_pairing.clone();
+        if restart_any && !keep_connected {
+            base_pairing = WhatsAppPairing {
+                phase: WhatsAppPairingPhase::Qr,
+                active: true,
+                code: None,
+                phone_number: None,
+                expires_at: None,
+                retryable: false,
+                error: None,
+                error_code: None,
+                device_name: current_pairing.device_name.clone(),
+                linked_device_name: current_pairing.linked_device_name.clone(),
+                updated_at: started_at,
+            };
+            persist_and_broadcast_whatsapp_pairing(&state, user_id, &base_pairing, started_at)
+                .await?;
+            if let Err(error) = state.bridge.stop_session(user_id).await {
                 let error: AppError = error.into();
                 tracing::debug!(code = error.code(), "bridge stop before restart failed");
             }
+        }
+        let bridge_response = if keep_connected {
             state
                 .bridge
-                .start_session(session.user.id, &event_url, &base, None, true)
-                .await?
+                .start_session(user_id, &event_url, &base, None, false)
+                .await
+        } else if restart_any {
+            state
+                .bridge
+                .start_session(user_id, &event_url, &base, None, true)
+                .await
         } else {
             state
                 .bridge
-                .start_session(session.user.id, &event_url, &base, None, false)
-                .await?
+                .start_session(user_id, &event_url, &base, None, false)
+                .await
+        };
+        match bridge_response {
+            Ok(bridge_status) => {
+                let status = whatsapp_status_from_bridge(&bridge_status);
+                if store_bridge_response_whatsapp_status(&state, user_id, &status).await? {
+                    state
+                        .ws
+                        .broadcast(user_id, json!({"type": "whatsapp.status", "data": &status}));
+                }
+                let pairing = pairing_for_bridge_response(
+                    &state,
+                    user_id,
+                    &bridge_status,
+                    &base_pairing,
+                    None,
+                    now(),
+                )
+                .await;
+                persist_and_broadcast_whatsapp_pairing(&state, user_id, &pairing, now()).await?;
+                schedule_whatsapp_pairing_expiry(&state, user_id, &pairing);
+                Ok((
+                    StatusCode::ACCEPTED,
+                    Json(json!({"status": status, "pairing": pairing})),
+                ))
+            }
+            Err(error) => {
+                let (code, message) = pairing_failure_from_bridge_error(&error);
+                let failed = pairing_failed_preserving(&base_pairing, &code, Some(&message), now());
+                persist_and_broadcast_whatsapp_pairing(&state, user_id, &failed, now()).await?;
+                Err(pairing_error_response(&code, &message))
+            }
         }
-    } else {
-        // Idempotent against the live bridge session; a stale stored
-        // `disconnected` must not tear down a working socket.
-        state
-            .bridge
-            .start_session(session.user.id, &event_url, &base, None, false)
-            .await?
-    };
-
-    let status = whatsapp_status_from_bridge(&bridge_status);
-    if store_bridge_response_whatsapp_status(&state, session.user.id, &status).await? {
-        state.ws.broadcast(
-            session.user.id,
-            json!({"type": "whatsapp.status", "data": &status}),
-        );
     }
-    Ok((StatusCode::ACCEPTED, Json(json!({"status": status}))))
 }
 
 async fn whatsapp_status(
@@ -17903,6 +18917,251 @@ async fn whatsapp_status(
     Ok(Json(
         current_whatsapp_status(&state, session.user.id).await?,
     ))
+}
+
+/// Current recoverable pairing state for the authenticated user. Never cached
+/// and never logged; the bridge `code` is only included while it is valid.
+async fn get_whatsapp_pairing(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+) -> Result<Response, AppError> {
+    let lock = state.whatsapp_pairing_lock(session.user.id).await;
+    let _guard = lock.lock().await;
+    let pairing = current_whatsapp_pairing(&state, session.user.id, true).await?;
+    Ok((
+        [(CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        Json(pairing),
+    )
+        .into_response())
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RefreshWhatsAppPairingInput {
+    #[serde(default)]
+    phone_number: Option<String>,
+    #[serde(default)]
+    replace: bool,
+}
+
+/// Explicitly replace the current pairing socket/code with a fresh one.
+async fn refresh_whatsapp_pairing(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    body: Option<Json<RefreshWhatsAppPairingInput>>,
+) -> Result<(StatusCode, Json<Value>), AppError> {
+    let _storage = state.storage_for(&session.user).await?;
+    let input = body.map(|Json(input)| input).unwrap_or_default();
+    let requested_phone = input
+        .phone_number
+        .as_deref()
+        .map(normalize_phone_number)
+        .transpose()?;
+    let user_id = session.user.id;
+    let lock = state.whatsapp_pairing_lock(user_id).await;
+    let _guard = lock.lock().await;
+    {
+        let last_refreshes = state
+            .whatsapp_pairing_last_refresh
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(previous) = last_refreshes.get(&user_id).copied() {
+            let elapsed = previous.elapsed();
+            let cooldown = Duration::from_millis(WHATSAPP_PAIRING_REFRESH_COOLDOWN_MS);
+            if elapsed < cooldown {
+                let wait = cooldown.saturating_sub(elapsed);
+                return Err(AppError::rate_limited("pairing refresh is too frequent")
+                    .with_retry_after(wait));
+            }
+        }
+    }
+    let base = state.config.internal_url.trim_end_matches('/').to_owned();
+    let event_url = format!("{base}/internal/bridge/events");
+    let current_pairing = current_whatsapp_pairing(&state, user_id, true).await?;
+    let current_status = current_whatsapp_status(&state, user_id).await?;
+    let live = live_bridge_whatsapp_status(&state, user_id).await;
+    let effective_state = live
+        .as_ref()
+        .and_then(|status| WhatsAppConnectionState::parse(&status.state))
+        .unwrap_or(current_status.state);
+    let linked = matches!(
+        effective_state,
+        WhatsAppConnectionState::Connected | WhatsAppConnectionState::Reconnecting
+    ) || current_pairing.phase == WhatsAppPairingPhase::Linked;
+    let phone = requested_phone.or_else(|| {
+        current_pairing
+            .phone_number
+            .as_deref()
+            .map(pairing_phone_digits)
+            .filter(|digits| (8..=15).contains(&digits.len()))
+    });
+    let qr_refresh = phone.is_none()
+        && matches!(
+            current_pairing.phase,
+            WhatsAppPairingPhase::Qr | WhatsAppPairingPhase::Starting
+        );
+    if phone.is_none() && !qr_refresh {
+        return Err(AppError::bad_request(
+            "phone_number is required to refresh a pairing code",
+        ));
+    }
+    let started_at = now();
+    if linked && !input.replace {
+        let mut failed =
+            pairing_failed_preserving(&current_pairing, "already_linked", None, started_at);
+        if let Some(phone) = phone.as_deref() {
+            failed.phone_number = Some(phone.to_owned());
+        }
+        persist_and_broadcast_whatsapp_pairing(&state, user_id, &failed, started_at).await?;
+        let message = whatsapp_pairing_error_message("already_linked");
+        return Err(pairing_error_response("already_linked", &message));
+    }
+    {
+        let mut last_refreshes = state
+            .whatsapp_pairing_last_refresh
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        last_refreshes.insert(user_id, Instant::now());
+    }
+
+    if let Some(phone) = phone.as_deref() {
+        let mut starting = WhatsAppPairing::starting(
+            Some(phone.to_owned()),
+            current_pairing.device_name.clone(),
+            Some(started_at + WHATSAPP_PAIRING_START_TIMEOUT),
+            started_at,
+        );
+        starting.linked_device_name = current_pairing.linked_device_name.clone();
+        persist_and_broadcast_whatsapp_pairing(&state, user_id, &starting, started_at).await?;
+        schedule_whatsapp_pairing_expiry(&state, user_id, &starting);
+        let attempt = match state
+            .bridge
+            .refresh_session_pairing(user_id, &event_url, &base, Some(phone), input.replace)
+            .await
+        {
+            Ok(Some(status)) => Ok(status),
+            Ok(None) => {
+                if let Err(error) = state.bridge.stop_session(user_id).await {
+                    let error: AppError = error.into();
+                    tracing::debug!(code = error.code(), "bridge stop before refresh failed");
+                }
+                state
+                    .bridge
+                    .start_session(user_id, &event_url, &base, Some(phone), input.replace)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        match attempt {
+            Ok(bridge_status) => {
+                let status = whatsapp_status_from_bridge(&bridge_status);
+                if store_bridge_response_whatsapp_status(&state, user_id, &status).await? {
+                    state
+                        .ws
+                        .broadcast(user_id, json!({"type": "whatsapp.status", "data": &status}));
+                }
+                let pairing = pairing_for_bridge_response(
+                    &state,
+                    user_id,
+                    &bridge_status,
+                    &starting,
+                    Some(phone),
+                    now(),
+                )
+                .await;
+                persist_and_broadcast_whatsapp_pairing(&state, user_id, &pairing, now()).await?;
+                schedule_whatsapp_pairing_expiry(&state, user_id, &pairing);
+                Ok((
+                    StatusCode::ACCEPTED,
+                    Json(json!({"status": status, "pairing": pairing})),
+                ))
+            }
+            Err(error) => {
+                let (code, message) = pairing_failure_from_bridge_error(&error);
+                let failed = pairing_failed_preserving(&starting, &code, Some(&message), now());
+                persist_and_broadcast_whatsapp_pairing(&state, user_id, &failed, now()).await?;
+                Err(pairing_error_response(&code, &message))
+            }
+        }
+    } else {
+        let refresh_pairing = WhatsAppPairing {
+            phase: WhatsAppPairingPhase::Qr,
+            active: true,
+            code: None,
+            phone_number: None,
+            expires_at: None,
+            retryable: false,
+            error: None,
+            error_code: None,
+            device_name: current_pairing.device_name.clone(),
+            linked_device_name: current_pairing.linked_device_name.clone(),
+            updated_at: started_at,
+        };
+        persist_and_broadcast_whatsapp_pairing(&state, user_id, &refresh_pairing, started_at)
+            .await?;
+        let attempt = match state
+            .bridge
+            .refresh_session_pairing(user_id, &event_url, &base, None, true)
+            .await
+        {
+            Ok(Some(status)) => Ok(status),
+            Ok(None) => {
+                if let Err(error) = state.bridge.stop_session(user_id).await {
+                    let error: AppError = error.into();
+                    tracing::debug!(code = error.code(), "bridge stop before QR refresh failed");
+                }
+                state
+                    .bridge
+                    .start_session(user_id, &event_url, &base, None, true)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        match attempt {
+            Ok(bridge_status) => {
+                let status = whatsapp_status_from_bridge(&bridge_status);
+                if store_bridge_response_whatsapp_status(&state, user_id, &status).await? {
+                    state
+                        .ws
+                        .broadcast(user_id, json!({"type": "whatsapp.status", "data": &status}));
+                }
+                let pairing = pairing_for_bridge_response(
+                    &state,
+                    user_id,
+                    &bridge_status,
+                    &refresh_pairing,
+                    None,
+                    now(),
+                )
+                .await;
+                persist_and_broadcast_whatsapp_pairing(&state, user_id, &pairing, now()).await?;
+                schedule_whatsapp_pairing_expiry(&state, user_id, &pairing);
+                Ok((
+                    StatusCode::ACCEPTED,
+                    Json(json!({"status": status, "pairing": pairing})),
+                ))
+            }
+            Err(error) => {
+                let (code, message) = pairing_failure_from_bridge_error(&error);
+                let failed =
+                    pairing_failed_preserving(&refresh_pairing, &code, Some(&message), now());
+                persist_and_broadcast_whatsapp_pairing(&state, user_id, &failed, now()).await?;
+                Err(pairing_error_response(&code, &message))
+            }
+        }
+    }
+}
+
+/// Re-emit the current pairing state/code over the WebSocket (for a client
+/// that reconnected or missed the original event) and return it.
+async fn subscribe_whatsapp_pairing(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+) -> Result<Json<Value>, AppError> {
+    let lock = state.whatsapp_pairing_lock(session.user.id).await;
+    let _guard = lock.lock().await;
+    let pairing = current_whatsapp_pairing(&state, session.user.id, false).await?;
+    broadcast_whatsapp_pairing(&state, session.user.id, &pairing, now());
+    Ok(Json(json!({"pairing": pairing})))
 }
 
 /// Abandon a pairing attempt: the phone-number flow holds "attempting
@@ -17915,12 +19174,17 @@ async fn stop_whatsapp(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
 ) -> Result<(StatusCode, Json<Value>), AppError> {
-    let current = current_whatsapp_status(&state, session.user.id).await?;
-    let live = live_bridge_whatsapp_status(&state, session.user.id).await;
+    let user_id = session.user.id;
+    let lock = state.whatsapp_pairing_lock(user_id).await;
+    let _guard = lock.lock().await;
+    let current = current_whatsapp_status(&state, user_id).await?;
+    let current_pairing = current_whatsapp_pairing(&state, user_id, false).await?;
+    let live = live_bridge_whatsapp_status(&state, user_id).await;
     let effective_state = live
         .as_ref()
         .and_then(|status| WhatsAppConnectionState::parse(&status.state))
         .unwrap_or(current.state);
+    let now = now();
     if matches!(
         effective_state,
         WhatsAppConnectionState::Connected | WhatsAppConnectionState::Reconnecting
@@ -17929,33 +19193,67 @@ async fn stop_whatsapp(
             .as_ref()
             .map(whatsapp_status_from_bridge)
             .unwrap_or(current);
-        return Ok((StatusCode::OK, Json(json!({ "status": status }))));
+        let pairing = match live.as_ref() {
+            Some(live) => {
+                let bridge_fields = BridgePairing::from_status(live);
+                reconcile_pairing_with_bridge_status(
+                    current_pairing.clone(),
+                    live,
+                    bridge_fields.as_ref(),
+                    now,
+                )
+            }
+            None => current_pairing.clone(),
+        };
+        if pairing != current_pairing {
+            persist_and_broadcast_whatsapp_pairing(&state, user_id, &pairing, now).await?;
+        }
+        return Ok((
+            StatusCode::OK,
+            Json(json!({"status": status, "pairing": pairing})),
+        ));
     }
-    if let Err(error) = state.bridge.stop_session(session.user.id).await {
+    if let Err(error) = state.bridge.stop_session(user_id).await {
         let error: AppError = error.into();
         tracing::debug!(code = error.code(), "bridge stop failed");
     }
-    let status = WhatsAppStatus::new(WhatsAppConnectionState::Disconnected, None, None, now());
-    bump_whatsapp_status_generation(&state, session.user.id);
-    persist_and_broadcast_whatsapp_status(&state, session.user.id, &status).await?;
-    Ok((StatusCode::ACCEPTED, Json(json!({ "status": status }))))
+    let status = WhatsAppStatus::new(WhatsAppConnectionState::Disconnected, None, None, now);
+    bump_whatsapp_status_generation(&state, user_id);
+    persist_and_broadcast_whatsapp_status(&state, user_id, &status).await?;
+    let abandoned = WhatsAppPairing::abandoned(
+        current_pairing.phone_number.clone(),
+        current_pairing.device_name.clone(),
+        current_pairing.linked_device_name.clone(),
+        now,
+    );
+    persist_and_broadcast_whatsapp_pairing(&state, user_id, &abandoned, now).await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({"status": status, "pairing": abandoned})),
+    ))
 }
 
 async fn logout_whatsapp(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
 ) -> Result<Json<Value>, AppError> {
-    if let Err(error) = state.bridge.logout(session.user.id).await {
+    let user_id = session.user.id;
+    let lock = state.whatsapp_pairing_lock(user_id).await;
+    let _guard = lock.lock().await;
+    if let Err(error) = state.bridge.logout(user_id).await {
         let error: AppError = error.into();
         tracing::debug!(code = error.code(), "bridge logout failed");
     }
-    let mut status = WhatsAppStatus::new(WhatsAppConnectionState::Disconnected, None, None, now());
+    let now = now();
+    let mut status = WhatsAppStatus::new(WhatsAppConnectionState::Disconnected, None, None, now);
     // Explicit unlink marker: resume_whatsapp must not bring this account
     // back when the vault unlocks.
     status.last_error_code = Some(WHATSAPP_LOGGED_OUT_CODE.to_owned());
-    bump_whatsapp_status_generation(&state, session.user.id);
-    persist_and_broadcast_whatsapp_status(&state, session.user.id, &status).await?;
-    Ok(Json(json!({"ok": true})))
+    bump_whatsapp_status_generation(&state, user_id);
+    persist_and_broadcast_whatsapp_status(&state, user_id, &status).await?;
+    let pairing = WhatsAppPairing::idle(now);
+    persist_and_broadcast_whatsapp_pairing(&state, user_id, &pairing, now).await?;
+    Ok(Json(json!({"ok": true, "pairing": pairing})))
 }
 
 async fn whatsapp_contacts(
@@ -19080,8 +20378,33 @@ async fn bridge_events(
                     }),
                 );
             } else {
-                let status =
-                    WhatsAppStatus::new(WhatsAppConnectionState::Pairing, None, None, now());
+                let now = now();
+                let lock = state.whatsapp_pairing_lock(user_id).await;
+                let _guard = lock.lock().await;
+                let stored = state
+                    .db
+                    .get_whatsapp_pairing(user_id)
+                    .await?
+                    .map(|row| row.pairing)
+                    .unwrap_or_else(|| WhatsAppPairing::idle(now));
+                let expires_at = parse_whatsapp_pairing_timestamp(Some(&data.expires_at))
+                    .unwrap_or(now + WHATSAPP_PAIRING_CODE_TTL);
+                let pairing = WhatsAppPairing {
+                    phase: WhatsAppPairingPhase::Qr,
+                    active: true,
+                    code: None,
+                    phone_number: None,
+                    expires_at: Some(expires_at),
+                    retryable: false,
+                    error: None,
+                    error_code: None,
+                    device_name: stored.device_name.clone(),
+                    linked_device_name: stored.linked_device_name.clone(),
+                    updated_at: now,
+                };
+                persist_and_broadcast_whatsapp_pairing(&state, user_id, &pairing, now).await?;
+                schedule_whatsapp_pairing_expiry(&state, user_id, &pairing);
+                let status = WhatsAppStatus::new(WhatsAppConnectionState::Pairing, None, None, now);
                 bump_whatsapp_status_generation(&state, user_id);
                 persist_and_broadcast_whatsapp_status(&state, user_id, &status).await?;
                 state.ws.broadcast(
@@ -19107,17 +20430,84 @@ async fn bridge_events(
                     }),
                 );
             } else {
+                let now = now();
+                let lock = state.whatsapp_pairing_lock(user_id).await;
+                let _guard = lock.lock().await;
+                let stored = state
+                    .db
+                    .get_whatsapp_pairing(user_id)
+                    .await?
+                    .map(|row| row.pairing)
+                    .unwrap_or_else(|| WhatsAppPairing::idle(now));
+                let expires_at = parse_whatsapp_pairing_timestamp(data.expires_at.as_deref())
+                    .unwrap_or(now + WHATSAPP_PAIRING_CODE_TTL);
+                let mut pairing = WhatsAppPairing::code_ready(
+                    data.code.trim().to_owned(),
+                    data.phone_number
+                        .clone()
+                        .or_else(|| stored.phone_number.clone())
+                        .unwrap_or_default(),
+                    expires_at,
+                    data.device_name
+                        .clone()
+                        .or_else(|| stored.device_name.clone()),
+                    data.linked_device_name
+                        .clone()
+                        .or_else(|| stored.linked_device_name.clone()),
+                    now,
+                );
+                if data.retryable.is_some() {
+                    pairing.retryable = data.retryable.unwrap_or(pairing.retryable);
+                }
+                if pairing.code.as_deref().unwrap_or_default().is_empty() || expires_at <= now {
+                    pairing = pairing_failed_preserving(&pairing, "pairing_expired", None, now);
+                }
+                persist_and_broadcast_whatsapp_pairing(&state, user_id, &pairing, now).await?;
+                schedule_whatsapp_pairing_expiry(&state, user_id, &pairing);
+                let status = WhatsAppStatus::new(WhatsAppConnectionState::Pairing, None, None, now);
+                bump_whatsapp_status_generation(&state, user_id);
+                persist_and_broadcast_whatsapp_status(&state, user_id, &status).await?;
+            }
+        }
+        "pairing_state" | "pairing" => {
+            if let Some(account_id) = context.account_id {
                 state.ws.broadcast(
                     user_id,
                     json!({
-                        "type": "whatsapp.pairing_code",
+                        "type": "pairing_state",
                         "data": {
-                            "code": data.code,
-                            "phone_number": data.phone_number,
-                            "expires_at": data.expires_at,
+                            "account_id": account_id,
+                            "source": context.source,
+                            "pairing": envelope.data,
                         }
                     }),
                 );
+            } else {
+                let now = now();
+                let lock = state.whatsapp_pairing_lock(user_id).await;
+                let _guard = lock.lock().await;
+                let stored = state
+                    .db
+                    .get_whatsapp_pairing(user_id)
+                    .await?
+                    .map(|row| row.pairing)
+                    .unwrap_or_else(|| WhatsAppPairing::idle(now));
+                let bridge = BridgePairing::from_json(&envelope.data)
+                    .or_else(|| {
+                        envelope
+                            .data
+                            .get("state")
+                            .and_then(Value::as_str)
+                            .map(|state| BridgePairing {
+                                phase: Some(state.to_owned()),
+                                ..BridgePairing::default()
+                            })
+                    })
+                    .ok_or_else(|| AppError::bad_request("invalid pairing_state event data"))?;
+                let pairing = pairing_from_bridge_fields(&bridge, &stored, now)
+                    .unwrap_or_else(|| stored.clone());
+                persist_and_broadcast_whatsapp_pairing(&state, user_id, &pairing, now).await?;
+                schedule_whatsapp_pairing_expiry(&state, user_id, &pairing);
             }
         }
         "connection" => {
@@ -19222,13 +20612,144 @@ async fn bridge_events(
                     .unwrap_or_else(now);
                 let mut status = WhatsAppStatus::new(
                     connection_state,
-                    data.phone_number,
-                    data.last_error,
+                    data.phone_number.clone(),
+                    data.last_error.clone(),
                     event_timestamp,
                 );
-                status.last_error_code = data.last_error_code;
+                status.last_error_code = data.last_error_code.clone();
                 status.sequence = data.sequence.unwrap_or(0);
-                let applied = apply_whatsapp_connection_status(&state, user_id, status).await?;
+                let applied =
+                    apply_whatsapp_connection_status(&state, user_id, status.clone()).await?;
+                if applied {
+                    let now = now();
+                    let lock = state.whatsapp_pairing_lock(user_id).await;
+                    let _guard = lock.lock().await;
+                    let stored = state
+                        .db
+                        .get_whatsapp_pairing(user_id)
+                        .await?
+                        .map(|row| row.pairing)
+                        .unwrap_or_else(|| WhatsAppPairing::idle(now));
+                    let device_name = data
+                        .device_name
+                        .clone()
+                        .or_else(|| stored.device_name.clone());
+                    let linked_device_name = data
+                        .linked_device_name
+                        .clone()
+                        .or_else(|| stored.linked_device_name.clone());
+                    let pairing = match connection_state {
+                        WhatsAppConnectionState::Connected => {
+                            let mut linked = WhatsAppPairing::linked(
+                                data.phone_number.clone(),
+                                device_name,
+                                linked_device_name,
+                                now,
+                            );
+                            linked.linked_device_name = linked
+                                .linked_device_name
+                                .or_else(|| data.display_name.clone());
+                            linked
+                        }
+                        WhatsAppConnectionState::Error => {
+                            let code = normalize_whatsapp_pairing_error_code(
+                                data.last_error_code.as_deref(),
+                            )
+                            .unwrap_or_else(|| "pairing_unavailable".to_owned());
+                            let mut failed = pairing_failed_preserving(
+                                &stored,
+                                &code,
+                                data.last_error.as_deref(),
+                                now,
+                            );
+                            failed.phone_number = data.phone_number.clone().or(failed.phone_number);
+                            failed.device_name = device_name;
+                            failed.linked_device_name = linked_device_name;
+                            failed
+                        }
+                        WhatsAppConnectionState::Disconnected => {
+                            if matches!(
+                                stored.phase,
+                                WhatsAppPairingPhase::Starting
+                                    | WhatsAppPairingPhase::CodeReady
+                                    | WhatsAppPairingPhase::Qr
+                            ) {
+                                WhatsAppPairing::unavailable(
+                                    stored.phone_number.clone(),
+                                    device_name,
+                                    linked_device_name,
+                                    now,
+                                )
+                            } else if stored.phase == WhatsAppPairingPhase::Linked {
+                                let code = normalize_whatsapp_pairing_error_code(
+                                    data.last_error_code.as_deref(),
+                                )
+                                .unwrap_or_else(|| "network".to_owned());
+                                let mut failed = pairing_failed_preserving(
+                                    &stored,
+                                    &code,
+                                    data.last_error.as_deref(),
+                                    now,
+                                );
+                                failed.device_name = device_name;
+                                failed.linked_device_name = linked_device_name;
+                                failed
+                            } else {
+                                stored.clone()
+                            }
+                        }
+                        WhatsAppConnectionState::Pairing => {
+                            if matches!(
+                                stored.phase,
+                                WhatsAppPairingPhase::Starting
+                                    | WhatsAppPairingPhase::CodeReady
+                                    | WhatsAppPairingPhase::Qr
+                            ) {
+                                stored.clone()
+                            } else if let Some(phone) = data.phone_number.clone() {
+                                let mut starting = WhatsAppPairing::starting(
+                                    Some(phone),
+                                    device_name,
+                                    Some(now + WHATSAPP_PAIRING_START_TIMEOUT),
+                                    now,
+                                );
+                                starting.linked_device_name = linked_device_name;
+                                starting
+                            } else {
+                                WhatsAppPairing {
+                                    phase: WhatsAppPairingPhase::Qr,
+                                    active: true,
+                                    code: None,
+                                    phone_number: None,
+                                    expires_at: None,
+                                    retryable: false,
+                                    error: None,
+                                    error_code: None,
+                                    device_name,
+                                    linked_device_name,
+                                    updated_at: now,
+                                }
+                            }
+                        }
+                        WhatsAppConnectionState::Reconnecting => {
+                            if stored.phase == WhatsAppPairingPhase::Linked {
+                                stored.clone()
+                            } else {
+                                WhatsAppPairing::linked(
+                                    data.phone_number.clone(),
+                                    device_name,
+                                    linked_device_name,
+                                    now,
+                                )
+                            }
+                        }
+                    };
+                    if pairing != stored {
+                        persist_and_broadcast_whatsapp_pairing(&state, user_id, &pairing, now)
+                            .await?;
+                        schedule_whatsapp_pairing_expiry(&state, user_id, &pairing);
+                    }
+                }
                 if applied && connection_state == WhatsAppConnectionState::Connected {
                     let cleared = storage.clear_all_avatar_missing();
                     if cleared > 0 {
@@ -19538,8 +21059,18 @@ struct QrEvent {
 #[derive(Debug, Deserialize)]
 struct PairingCodeEvent {
     code: String,
-    phone_number: String,
-    expires_at: String,
+    #[serde(default)]
+    phone_number: Option<String>,
+    /// Bridge timestamp; older mocks may omit it, so the server falls back to
+    /// the shared 60 s pairing-code lifetime.
+    #[serde(default)]
+    expires_at: Option<String>,
+    #[serde(default)]
+    device_name: Option<String>,
+    #[serde(default)]
+    linked_device_name: Option<String>,
+    #[serde(default)]
+    retryable: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -19553,6 +21084,11 @@ struct ConnectionEvent {
     remote_account_id: Option<String>,
     #[serde(default)]
     display_name: Option<String>,
+    /// Device label exposed by newer WhatsApp bridges (pairing/companion).
+    #[serde(default)]
+    device_name: Option<String>,
+    #[serde(default)]
+    linked_device_name: Option<String>,
     /// Real capabilities reported by the bridge, kept as raw JSON so missing
     /// keys preserve the stored account capability instead of falling back to
     /// a serde default (old bridges omit newer fields).
@@ -25649,6 +27185,103 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
         format!("http://{addr}/")
+    }
+
+    #[derive(Debug, Default)]
+    struct MockPairingBridgeCapture {
+        starts: usize,
+        stops: usize,
+        refreshes: usize,
+        start_body: Option<Value>,
+        refresh_body: Option<Value>,
+    }
+
+    async fn mock_pairing_bridge(
+        live_status: Value,
+        start_status: Value,
+        refresh_status: Option<Value>,
+    ) -> (String, Arc<std::sync::Mutex<MockPairingBridgeCapture>>) {
+        let captured = Arc::new(std::sync::Mutex::new(MockPairingBridgeCapture::default()));
+        let start_sink = Arc::clone(&captured);
+        let start_answer = start_status.clone();
+        let start = post(move |Json(body): Json<Value>| {
+            let sink = Arc::clone(&start_sink);
+            let answer = start_answer.clone();
+            async move {
+                let mut guard = sink.lock().expect("pairing bridge");
+                guard.starts += 1;
+                guard.start_body = Some(body);
+                Json(answer)
+            }
+        });
+        let stop_sink = Arc::clone(&captured);
+        let stop = post(move || {
+            let sink = Arc::clone(&stop_sink);
+            async move {
+                sink.lock().expect("pairing bridge").stops += 1;
+                StatusCode::OK
+            }
+        });
+        let live_answer = live_status.clone();
+        let status = get(move || {
+            let answer = live_answer.clone();
+            async move { Json(answer) }
+        });
+        let refresh_sink = Arc::clone(&captured);
+        let refresh_answer = refresh_status.clone();
+        let refresh = post(move |Json(body): Json<Value>| {
+            let sink = Arc::clone(&refresh_sink);
+            let answer = refresh_answer.clone();
+            async move {
+                match answer {
+                    Some(value) => {
+                        let mut guard = sink.lock().expect("pairing bridge");
+                        guard.refreshes += 1;
+                        guard.refresh_body = Some(body);
+                        (StatusCode::OK, Json(value))
+                    }
+                    None => (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({
+                            "error": {"code": "not_found", "message": "route not found"}
+                        })),
+                    ),
+                }
+            }
+        });
+        let app = Router::new()
+            .route("/sessions/{user}/start", start)
+            .route("/sessions/{user}/stop", stop)
+            .route("/sessions/{user}/status", status)
+            .route("/sessions/{user}/pairing/refresh", refresh)
+            .route(
+                "/sessions/{user}/logout",
+                post(|| async { Json(json!({"status": "ok"})) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), captured)
+    }
+
+    fn pairing_bridge_status(state: &str, extra: Value) -> Value {
+        let mut body = json!({
+            "state": state,
+            "connected": state == "connected",
+            "phone_number": null,
+            "last_error": null,
+            "updated_at": "2026-12-02T18:00:00Z",
+        });
+        if let (Some(target), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
+            for (key, value) in extra {
+                target.insert(key.clone(), value.clone());
+            }
+        }
+        body
     }
 
     #[allow(clippy::type_complexity)]
@@ -34733,6 +36366,8 @@ mod tests {
         let server = TestServer::new().await;
         let (_token, user) = register_plain(&server, "walt").await;
         let mut rx = server.state.ws.subscribe();
+        let expires_at =
+            (now() + chrono::Duration::seconds(60)).to_rfc3339_opts(SecondsFormat::Secs, true);
 
         let (status, body) = server
             .json(json_request(
@@ -34746,7 +36381,7 @@ mod tests {
                     "data": {
                         "code": "ABCD1234",
                         "phone_number": "+420777123456",
-                        "expires_at": "2026-12-02T18:04:00Z",
+                        "expires_at": expires_at,
                     },
                 }),
                 Some(&server.state.config.bridge_token.clone()),
@@ -34755,6 +36390,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
 
         let mut found = false;
+        let mut state_found = false;
         while let Ok(event) = rx.try_recv() {
             let payload: Value = serde_json::from_str(&event.payload).expect("json");
             if payload["type"] == "whatsapp.pairing_code" {
@@ -34762,8 +36398,14 @@ mod tests {
                 assert_eq!(payload["data"]["phone_number"], "+420777123456");
                 found = true;
             }
+            if payload["type"] == "whatsapp.pairing_state" {
+                assert_eq!(payload["data"]["phase"], "code_ready");
+                assert_eq!(payload["data"]["code"], "ABCD1234");
+                state_found = true;
+            }
         }
         assert!(found, "pairing code was not broadcast");
+        assert!(state_found, "pairing state was not broadcast");
     }
 
     #[tokio::test]
@@ -34892,9 +36534,9 @@ mod tests {
             ))
             .await;
         assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-        // A phone number always restarts first, so a stale socket cannot hold
-        // the code; that is the same stop the cancel path uses.
-        assert_eq!(*stops.lock().expect("stops"), 1);
+        // A first pairing on a fresh account reuses the bridge session start
+        // without a separate stop call.
+        assert_eq!(*stops.lock().expect("stops"), 0);
 
         // Abandoning the attempt stops the bridge instead of leaving it in
         // "attempting registration" until the socket dies.
@@ -34909,7 +36551,8 @@ mod tests {
         assert_eq!(status, StatusCode::ACCEPTED, "{body}");
         assert_eq!(body["status"]["state"], "disconnected");
         assert_eq!(body["status"]["connected"], false);
-        assert_eq!(*stops.lock().expect("stops"), 2);
+        assert_eq!(body["pairing"]["phase"], "abandoned");
+        assert_eq!(*stops.lock().expect("stops"), 1);
 
         let (status, body) = server
             .json(get_request("/api/v1/whatsapp/status", &token))
@@ -35331,7 +36974,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn whatsapp_phone_pairing_stops_and_requests_credential_replace() {
+    async fn whatsapp_phone_pairing_requires_explicit_replace_when_linked() {
         let (bridge_url, starts, stops, captured) =
             mock_whatsapp_status_bridge("connected", "pairing").await;
         let server = TestServer::with_config(|config| {
@@ -35340,11 +36983,35 @@ mod tests {
         .await;
         let (token, _user) = register_plain(&server, "replace-wa").await;
 
+        // A linked account is never replaced implicitly by a phone pairing
+        // request: the person has to opt into `replace: true`.
         let (status, body) = server
             .json(json_request(
                 Method::POST,
                 "/api/v1/whatsapp/session",
                 &json!({"phone_number": "+420 777 123 456"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "already_linked");
+        assert_eq!(*starts.lock().expect("starts"), 0);
+        assert_eq!(*stops.lock().expect("stops"), 0);
+        let (status, body) = server
+            .json(get_request("/api/v1/whatsapp/pairing", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["phase"], "failed");
+        assert_eq!(body["error_code"], "already_linked");
+        assert_eq!(body["retryable"], false);
+
+        // Explicit replacement pairing stops the old socket and asks the
+        // bridge to swap the linked credentials for a fresh code.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/session",
+                &json!({"phone_number": "+420 777 123 456", "replace": true}),
                 Some(&token),
             ))
             .await;
@@ -35355,6 +37022,769 @@ mod tests {
         let request = captured.lock().expect("capture").clone().expect("request");
         assert_eq!(request["phone_number"], "420777123456");
         assert_eq!(request["replace"], true);
+    }
+
+    #[tokio::test]
+    async fn whatsapp_pairing_get_is_owner_only_and_never_cached() {
+        let server = TestServer::new().await;
+        let _owner = register_plain(&server, "pair-owner").await;
+        let (alice_token, alice) = register_plain(&server, "pair-a").await;
+        let (bob_token, _bob) = register_plain(&server, "pair-b").await;
+        assert_eq!(alice.role, UserRole::User);
+        let expires_at =
+            (now() + chrono::Duration::seconds(60)).to_rfc3339_opts(SecondsFormat::Secs, true);
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "pairing_code",
+                alice.id,
+                "evt-pair-owner-1",
+                json!({
+                    "code": "OWNR2345",
+                    "phone_number": "+420777123456",
+                    "expires_at": expires_at,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let unauth = Request::builder()
+            .method(Method::GET)
+            .uri("/api/v1/whatsapp/pairing")
+            .body(Body::empty())
+            .expect("request");
+        let (status, _body) = server.json(unauth).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, headers, bytes) = server
+            .raw(get_request("/api/v1/whatsapp/pairing", &alice_token))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers
+                .get(CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("no-store")
+        );
+        let body: Value = serde_json::from_slice(&bytes).expect("pairing json");
+        assert_eq!(body["phase"], "code_ready");
+        assert_eq!(body["code"], "OWNR2345");
+        assert_eq!(body["phone_number"], "+420777123456");
+        assert_eq!(body["retryable"], false);
+        assert_eq!(body["active"], true);
+        assert!(body["expires_at"].as_str().is_some());
+
+        // Another user only ever sees their own pairing state and cannot
+        // abandon the owner's attempt.
+        let (status, body) = server
+            .json(get_request("/api/v1/whatsapp/pairing", &bob_token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["phase"], "idle");
+        assert!(body["code"].is_null());
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/stop",
+                &json!({}),
+                Some(&bob_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let (status, body) = server
+            .json(get_request("/api/v1/whatsapp/pairing", &alice_token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["code"], "OWNR2345");
+    }
+
+    #[tokio::test]
+    async fn whatsapp_pairing_replay_and_subscribe_emit_current_code() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "pair-replay").await;
+        let expires_at =
+            (now() + chrono::Duration::seconds(60)).to_rfc3339_opts(SecondsFormat::Secs, true);
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "pairing_code",
+                user.id,
+                "evt-pair-replay-1",
+                json!({
+                    "code": "RPLY2345",
+                    "phone_number": "+420777123456",
+                    "expires_at": expires_at,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let replay = whatsapp_pairing_replay_events(&server.state, user.id)
+            .await
+            .expect("replay");
+        let types: Vec<&str> = replay
+            .iter()
+            .filter_map(|event| event["type"].as_str())
+            .collect();
+        assert!(types.contains(&"whatsapp.pairing_state"));
+        assert!(types.contains(&"whatsapp.pairing_code"));
+        assert!(replay.iter().any(|event| {
+            event["type"] == "whatsapp.pairing_code" && event["data"]["code"] == "RPLY2345"
+        }));
+
+        let mut rx = server.state.ws.subscribe();
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/pairing/subscribe",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["pairing"]["code"], "RPLY2345");
+        let mut saw_state = false;
+        let mut saw_code = false;
+        while let Ok(event) = rx.try_recv() {
+            let payload: Value = serde_json::from_str(&event.payload).expect("json");
+            if payload["type"] == "whatsapp.pairing_state" {
+                assert_eq!(payload["data"]["code"], "RPLY2345");
+                saw_state = true;
+            }
+            if payload["type"] == "whatsapp.pairing_code" {
+                assert_eq!(payload["data"]["code"], "RPLY2345");
+                saw_code = true;
+            }
+        }
+        assert!(saw_state, "pairing_state replay missing");
+        assert!(saw_code, "pairing_code replay missing");
+    }
+
+    #[tokio::test]
+    async fn whatsapp_phone_start_reuses_valid_code_without_bridge_churn() {
+        let (bridge_url, captured) = mock_pairing_bridge(
+            pairing_bridge_status("pairing", json!({})),
+            pairing_bridge_status("pairing", json!({})),
+            None,
+        )
+        .await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "pair-reuse").await;
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/session",
+                &json!({"phone_number": "+420 777 123 456"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body["pairing"]["phase"], "starting");
+        assert_eq!(body["pairing"]["phone_number"], "420777123456");
+        {
+            let capture = captured.lock().expect("pairing bridge");
+            assert_eq!(capture.starts, 1);
+            assert_eq!(capture.stops, 0);
+            let start = capture.start_body.as_ref().expect("start body");
+            assert_eq!(start["phone_number"], "420777123456");
+            assert!(start.get("replace").is_none());
+        }
+
+        let expires_at =
+            (now() + chrono::Duration::seconds(60)).to_rfc3339_opts(SecondsFormat::Secs, true);
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "pairing_code",
+                user.id,
+                "evt-pair-reuse-1",
+                json!({
+                    "code": "REUS2345",
+                    "phone_number": "+420777123456",
+                    "expires_at": expires_at,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let mut rx = server.state.ws.subscribe();
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/session",
+                &json!({"phone_number": "420777123456"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body["pairing"]["phase"], "code_ready");
+        assert_eq!(body["pairing"]["code"], "REUS2345");
+        {
+            let capture = captured.lock().expect("pairing bridge");
+            assert_eq!(capture.starts, 1, "valid code must not restart the bridge");
+            assert_eq!(capture.stops, 0, "valid code must not stop the socket");
+        }
+        let mut replayed = false;
+        while let Ok(event) = rx.try_recv() {
+            let payload: Value = serde_json::from_str(&event.payload).expect("json");
+            if payload["type"] == "whatsapp.pairing_code" && payload["data"]["code"] == "REUS2345" {
+                replayed = true;
+            }
+        }
+        assert!(replayed, "start replay must re-emit the current code");
+
+        // A different phone is a different attempt and gets a fresh socket.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/session",
+                &json!({"phone_number": "420777999999"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let capture = captured.lock().expect("pairing bridge");
+        assert_eq!(capture.starts, 2);
+        assert_eq!(capture.stops, 1);
+    }
+
+    #[tokio::test]
+    async fn whatsapp_pairing_refresh_calls_bridge_refresh_and_rate_limits() {
+        let expires_at =
+            (now() + chrono::Duration::seconds(60)).to_rfc3339_opts(SecondsFormat::Secs, true);
+        let refresh_status = pairing_bridge_status(
+            "pairing",
+            json!({
+                "pairing": {
+                    "phase": "code_ready",
+                    "active": true,
+                    "code": "REFR5678",
+                    "phone_number": "+420777123456",
+                    "expires_at": expires_at,
+                    "retryable": false,
+                    "device_name": "Android (ppipac)",
+                    "linked_device_name": "Phone"
+                }
+            }),
+        );
+        let (bridge_url, captured) = mock_pairing_bridge(
+            pairing_bridge_status("pairing", json!({})),
+            pairing_bridge_status("pairing", json!({})),
+            Some(refresh_status),
+        )
+        .await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, _user) = register_plain(&server, "pair-refresh").await;
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/session",
+                &json!({"phone_number": "420777123456"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/pairing/refresh",
+                &json!({"phone_number": "+420 777 123 456"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body["pairing"]["phase"], "code_ready");
+        assert_eq!(body["pairing"]["code"], "REFR5678");
+        assert_eq!(body["pairing"]["device_name"], "Android (ppipac)");
+        assert_eq!(body["pairing"]["linked_device_name"], "Phone");
+        {
+            let capture = captured.lock().expect("pairing bridge");
+            assert_eq!(capture.refreshes, 1);
+            assert_eq!(capture.starts, 1, "bridge refresh route avoids stop/start");
+            assert_eq!(capture.stops, 0);
+            let refresh = capture.refresh_body.as_ref().expect("refresh body");
+            assert_eq!(refresh["phone_number"], "420777123456");
+            assert!(refresh.get("replace").is_none());
+        }
+
+        let (status, body) = server
+            .json(get_request("/api/v1/whatsapp/pairing", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["code"], "REFR5678");
+
+        // A second refresh inside the cooldown is rejected before the bridge.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/pairing/refresh",
+                &json!({"phone_number": "420777123456"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+        assert_eq!(body["error"]["code"], "rate_limited");
+        assert_eq!(captured.lock().expect("pairing bridge").refreshes, 1);
+    }
+
+    #[tokio::test]
+    async fn whatsapp_pairing_refresh_falls_back_to_stop_and_start() {
+        let (bridge_url, captured) = mock_pairing_bridge(
+            pairing_bridge_status("pairing", json!({})),
+            pairing_bridge_status("pairing", json!({})),
+            None,
+        )
+        .await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, _user) = register_plain(&server, "pair-fallback").await;
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/pairing/refresh",
+                &json!({"phone_number": "+420777123456"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body["pairing"]["phase"], "starting");
+        assert_eq!(body["pairing"]["phone_number"], "420777123456");
+        let capture = captured.lock().expect("pairing bridge");
+        assert_eq!(capture.refreshes, 0);
+        assert_eq!(capture.stops, 1);
+        assert_eq!(capture.starts, 1);
+        let start = capture.start_body.as_ref().expect("start body");
+        assert_eq!(start["phone_number"], "420777123456");
+        assert!(start.get("replace").is_none());
+    }
+
+    #[tokio::test]
+    async fn whatsapp_pairing_falls_back_to_bridge_pairing_route() {
+        let expires_at =
+            (now() + chrono::Duration::seconds(60)).to_rfc3339_opts(SecondsFormat::Secs, true);
+        let pairing_answer = json!({
+            "pairing": {
+                "phase": "code_ready",
+                "active": true,
+                "code": "ROUT2345",
+                "phone_number": "+420777123456",
+                "expires_at": expires_at,
+                "retryable": false,
+                "device_name": "Android (ppipac)",
+                "linked_device_name": "Phone"
+            }
+        });
+        let app = Router::new()
+            .route(
+                "/sessions/{user}/status",
+                get(|| async { Json(pairing_bridge_status("pairing", json!({}))) }),
+            )
+            .route(
+                "/sessions/{user}/start",
+                post(|| async { Json(pairing_bridge_status("pairing", json!({}))) }),
+            )
+            .route(
+                "/sessions/{user}/pairing",
+                get(move || {
+                    let answer = pairing_answer.clone();
+                    async move { Json(answer) }
+                }),
+            )
+            .route("/sessions/{user}/stop", post(|| async { StatusCode::OK }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{addr}");
+        })
+        .await;
+        let (token, _user) = register_plain(&server, "pair-route").await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/session",
+                &json!({"phone_number": "420777123456"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+
+        let (status, body) = server
+            .json(get_request("/api/v1/whatsapp/pairing", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["phase"], "code_ready");
+        assert_eq!(body["code"], "ROUT2345");
+        assert_eq!(body["device_name"], "Android (ppipac)");
+        assert_eq!(body["linked_device_name"], "Phone");
+    }
+
+    #[tokio::test]
+    async fn whatsapp_pairing_expiry_timer_clears_code_and_broadcasts() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "pair-expire").await;
+        let mut rx = server.state.ws.subscribe();
+        let short_expiry = (now() + chrono::Duration::milliseconds(1_000))
+            .to_rfc3339_opts(SecondsFormat::Millis, true);
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "pairing_code",
+                user.id,
+                "evt-pair-expire-1",
+                json!({
+                    "code": "EXPR2345",
+                    "phone_number": "+420777123456",
+                    "expires_at": short_expiry,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(get_request("/api/v1/whatsapp/pairing", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["phase"], "code_ready");
+        assert_eq!(body["code"], "EXPR2345");
+
+        tokio::time::sleep(Duration::from_millis(1_400)).await;
+        let (status, body) = server
+            .json(get_request("/api/v1/whatsapp/pairing", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["phase"], "expired");
+        assert!(body["code"].is_null());
+        assert_eq!(body["error_code"], "pairing_expired");
+        assert_eq!(body["retryable"], true);
+        let stored = server
+            .state
+            .db
+            .get_whatsapp_pairing(user.id)
+            .await
+            .expect("pairing")
+            .expect("some");
+        assert_eq!(stored.pairing.phase, WhatsAppPairingPhase::Expired);
+        assert!(stored.pairing.code.is_none());
+        let mut saw_expired = false;
+        while let Ok(event) = rx.try_recv() {
+            let payload: Value = serde_json::from_str(&event.payload).expect("json");
+            if payload["type"] == "whatsapp.pairing_state" && payload["data"]["phase"] == "expired"
+            {
+                saw_expired = true;
+            }
+        }
+        assert!(saw_expired, "expiry must broadcast pairing_state");
+
+        // A bridge event whose code already aged out is stored as expired and
+        // never replayed as usable.
+        let past_expiry =
+            (now() - chrono::Duration::seconds(10)).to_rfc3339_opts(SecondsFormat::Secs, true);
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "pairing_code",
+                user.id,
+                "evt-pair-expire-2",
+                json!({
+                    "code": "OLDX2345",
+                    "phone_number": "+420777123456",
+                    "expires_at": past_expiry,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(get_request("/api/v1/whatsapp/pairing", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["phase"], "expired");
+        assert!(body["code"].is_null());
+    }
+
+    #[tokio::test]
+    async fn whatsapp_pairing_maps_bridge_errors_and_timeouts() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "pair-errors").await;
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "connection",
+                user.id,
+                "evt-pair-timeout",
+                json!({
+                    "state": "error",
+                    "last_error": "handshake timed out",
+                    "last_error_code": "timeout",
+                    "updated_at": "2026-12-14T10:37:53Z",
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(get_request("/api/v1/whatsapp/pairing", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["phase"], "failed");
+        assert_eq!(body["error_code"], "pairing_timeout");
+        assert_eq!(body["retryable"], true);
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "pairing_state",
+                user.id,
+                "evt-pair-already",
+                json!({
+                    "phase": "failed",
+                    "error_code": "already linked",
+                    "error_message": "This account is already linked.",
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(get_request("/api/v1/whatsapp/pairing", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["error_code"], "already_linked");
+        assert_eq!(body["retryable"], false);
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "pairing_state",
+                user.id,
+                "evt-pair-unsupported",
+                json!({"phase": "failed", "error_code": "not_supported"}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(get_request("/api/v1/whatsapp/pairing", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["error_code"], "unsupported");
+        assert_eq!(body["retryable"], false);
+
+        // A bridge `already linked` start rejection is also a stable code.
+        let app = Router::new()
+            .route(
+                "/sessions/{user}/status",
+                get(|| async {
+                    Json(pairing_bridge_status("disconnected", json!({})))
+                }),
+            )
+            .route(
+                "/sessions/{user}/start",
+                post(|| async {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "error": {
+                                "code": "bad_request",
+                                "message": "This WhatsApp account is already linked. Unlink it or request replacement pairing to link a new phone."
+                            }
+                        })),
+                    )
+                }),
+            )
+            .route("/sessions/{user}/stop", post(|| async { StatusCode::OK }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{addr}");
+        })
+        .await;
+        let (token, _user) = register_plain(&server, "pair-already-start").await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/session",
+                &json!({"phone_number": "420777123456"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "already_linked");
+        let (status, body) = server
+            .json(get_request("/api/v1/whatsapp/pairing", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["error_code"], "already_linked");
+    }
+
+    #[tokio::test]
+    async fn whatsapp_pairing_stop_abandons_and_clears_the_code() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "pair-stop").await;
+        let expires_at =
+            (now() + chrono::Duration::seconds(60)).to_rfc3339_opts(SecondsFormat::Secs, true);
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "pairing_code",
+                user.id,
+                "evt-pair-stop-1",
+                json!({
+                    "code": "STOP2345",
+                    "phone_number": "+420777123456",
+                    "expires_at": expires_at,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let mut rx = server.state.ws.subscribe();
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/stop",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body["pairing"]["phase"], "abandoned");
+        assert!(body["pairing"]["code"].is_null());
+        let (status, body) = server
+            .json(get_request("/api/v1/whatsapp/pairing", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["phase"], "abandoned");
+        assert!(body["code"].is_null());
+        let stored = server
+            .state
+            .db
+            .get_whatsapp_pairing(user.id)
+            .await
+            .expect("pairing")
+            .expect("some");
+        assert_eq!(stored.pairing.phase, WhatsAppPairingPhase::Abandoned);
+        assert!(stored.pairing.code.is_none());
+        let mut saw_abandoned = false;
+        while let Ok(event) = rx.try_recv() {
+            let payload: Value = serde_json::from_str(&event.payload).expect("json");
+            if payload["type"] == "whatsapp.pairing_state"
+                && payload["data"]["phase"] == "abandoned"
+            {
+                saw_abandoned = true;
+            }
+        }
+        assert!(saw_abandoned, "stop must broadcast pairing_state");
+    }
+
+    #[tokio::test]
+    async fn whatsapp_pairing_restart_reconciles_stale_socket_as_unavailable() {
+        let (bridge_url, captured) = mock_pairing_bridge(
+            pairing_bridge_status("disconnected", json!({})),
+            pairing_bridge_status("pairing", json!({})),
+            None,
+        )
+        .await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "pair-restart").await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/session",
+                &json!({"phone_number": "420777123456"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let expires_at =
+            (now() + chrono::Duration::seconds(60)).to_rfc3339_opts(SecondsFormat::Secs, true);
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "pairing_code",
+                user.id,
+                "evt-pair-restart-1",
+                json!({
+                    "code": "REST2345",
+                    "phone_number": "+420777123456",
+                    "expires_at": expires_at,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let server = server.restart().await;
+        let (status, body) = server
+            .json(get_request("/api/v1/whatsapp/pairing", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["phase"], "unavailable");
+        assert!(body["code"].is_null());
+        assert_eq!(body["error_code"], "pairing_unavailable");
+        assert_eq!(body["retryable"], true);
+
+        // The person can immediately start a fresh attempt after the stale
+        // socket is cleared.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/session",
+                &json!({"phone_number": "420777123456"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body["pairing"]["phase"], "starting");
+        let capture = captured.lock().expect("pairing bridge");
+        assert_eq!(capture.starts, 2);
+        assert_eq!(capture.stops, 1);
+    }
+
+    #[test]
+    fn pairing_error_code_aliases_map_to_friendly_codes() {
+        assert_eq!(
+            normalize_whatsapp_pairing_error_code(Some("timeout")).as_deref(),
+            Some("pairing_timeout")
+        );
+        assert_eq!(
+            normalize_whatsapp_pairing_error_code(Some("pairing_unavailable")).as_deref(),
+            Some("pairing_unavailable")
+        );
+        assert_eq!(
+            normalize_whatsapp_pairing_error_code(Some("already linked")).as_deref(),
+            Some("already_linked")
+        );
+        assert_eq!(
+            normalize_whatsapp_pairing_error_code(Some("not_supported")).as_deref(),
+            Some("unsupported")
+        );
+        assert_eq!(
+            normalize_whatsapp_pairing_error_code(Some("code_expired")).as_deref(),
+            Some("pairing_expired")
+        );
+        assert_eq!(
+            normalize_whatsapp_pairing_error_code(Some("429")).as_deref(),
+            Some("pairing_unavailable")
+        );
     }
 
     #[tokio::test]

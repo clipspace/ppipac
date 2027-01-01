@@ -2299,6 +2299,47 @@ export interface WhatsAppStatus {
   updated_at: string;
 }
 
+/** Recoverable per-user WhatsApp pairing lifecycle. */
+export type WhatsAppPairingPhase =
+  | "idle"
+  | "starting"
+  | "code_ready"
+  | "qr"
+  | "linked"
+  | "expired"
+  | "failed"
+  | "abandoned"
+  | "unavailable";
+
+/**
+ * Current pairing state/code for the authenticated user, returned by
+ * `GET /api/v1/whatsapp/pairing` and replayed after `ready` on the WebSocket.
+ * `code` is only present while `phase === "code_ready"` and `expires_at` is in
+ * the future; it is never logged.
+ */
+export interface WhatsAppPairing {
+  phase: WhatsAppPairingPhase;
+  /** True while an attempt can still complete without starting over. */
+  active: boolean;
+  code: string | null;
+  phone_number: string | null;
+  expires_at: string | null;
+  /** Whether a fresh attempt may be requested now. */
+  retryable: boolean;
+  error: string | null;
+  /** Stable machine reason (`pairing_expired`, `pairing_timeout`, `already_linked`, `unsupported`, …). */
+  error_code: string | null;
+  device_name: string | null;
+  linked_device_name: string | null;
+  updated_at: string;
+}
+
+/** Response of `POST /api/v1/whatsapp/session`, `/pairing/refresh`, and `/whatsapp/stop`. */
+export interface WhatsAppSessionResponse {
+  status: WhatsAppStatus;
+  pairing: WhatsAppPairing;
+}
+
 export interface Contact {
   /** WhatsApp JID or equivalent stable contact id. */
   id: string;
@@ -2479,6 +2520,8 @@ export const WS_EVENT_TYPES = [
   "presence",
   "typing",
   "whatsapp.qr",
+  "whatsapp.pairing_code",
+  "whatsapp.pairing_state",
   "whatsapp.status",
   "vault.locked",
   "vault.unlocked",
@@ -2637,6 +2680,26 @@ export interface WhatsAppStatusEvent {
   data: WhatsAppStatus;
 }
 
+/** Short-lived pairing code for "Link with phone number". */
+export interface WhatsAppPairingCodeEvent {
+  type: "whatsapp.pairing_code";
+  data: {
+    code: string;
+    phone_number: string;
+    expires_at: string;
+    phase?: WhatsAppPairingPhase;
+    retryable?: boolean;
+    device_name?: string | null;
+    linked_device_name?: string | null;
+  };
+}
+
+/** Current pairing state change or replay after WebSocket connect. */
+export interface WhatsAppPairingStateEvent {
+  type: "whatsapp.pairing_state";
+  data: WhatsAppPairing;
+}
+
 export interface VaultLockedEvent {
   type: "vault.locked";
   data: Record<string, never>;
@@ -2707,6 +2770,8 @@ export type WsEvent =
   | PresenceEvent
   | TypingEvent
   | WhatsAppQrEvent
+  | WhatsAppPairingCodeEvent
+  | WhatsAppPairingStateEvent
   | WhatsAppStatusEvent
   | VaultLockedEvent
   | VaultUnlockedEvent

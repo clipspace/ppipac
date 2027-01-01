@@ -3294,7 +3294,16 @@ paths:
       summary: Start the WhatsApp pairing flow
       description: |
         Asks the bridge to open (or resume) the Baileys session. Pairing QR data
-        arrives as a `whatsapp.qr` WebSocket event. Idempotent while pairing.
+        arrives as a `whatsapp.qr` WebSocket event; phone-number pairing emits
+        `whatsapp.pairing_code` and `whatsapp.pairing_state`.
+
+        A phone-number request is idempotent while the same code is still valid
+        for the same number: it replays the current code/state instead of
+        stopping the socket. Only `restart`, `replace`, or a missing/expired/
+        abandoned attempt opens a fresh socket. Pairing a linked account with a
+        phone number requires `replace: true`, otherwise the response is
+        `409 already_linked`. A `whatsapp.pairing_state` event with a valid code
+        is replayed after the WebSocket `ready` frame.
 
         The bridge receives `INTERNAL_URL` (direct server address, bypassing the
         reverse proxy), never the instance `public_url`.
@@ -3316,14 +3325,28 @@ paths:
                   type: boolean
                   description: Explicit pairing action that replaces old linked credentials.
       responses:
-        "200":
-          description: Pairing started or already in progress
+        "202":
+          description: Pairing started, resumed, or already in progress
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/WhatsAppStatus"
+                $ref: "#/components/schemas/WhatsAppSessionResponse"
+        "400":
+          description: Invalid phone number or unsupported pairing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: "Account is already linked; request requires `replace: true`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "502":
           $ref: "#/components/responses/BadGateway"
         "500":
@@ -3348,6 +3371,141 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/whatsapp/pairing:
+    get:
+      tags: [whatsapp]
+      operationId: getWhatsAppPairing
+      summary: Current recoverable WhatsApp pairing state
+      description: |
+        Per-user pairing phase, valid code (only while `code_ready` and
+        unexpired), expiry, retryability, friendly error code, and device
+        labels. Survives client reload/reconnect and server restart (reconciled
+        with the live bridge). Response is `Cache-Control: no-store` and never
+        logs the code.
+      responses:
+        "200":
+          description: Current pairing state
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WhatsAppPairing"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/whatsapp/pairing/refresh:
+    post:
+      tags: [whatsapp]
+      operationId: refreshWhatsAppPairing
+      summary: Explicitly request a fresh pairing code/QR
+      description: |
+        Replaces the current pairing socket/code with a fresh one. Uses the
+        bridge `POST /sessions/:user/pairing/refresh` route when available and
+        falls back to stop + start on older bridges. Reuses the stored phone
+        when `phone_number` is omitted for an active phone attempt. Rejected
+        with `429 rate_limited` when called again inside the short cooldown.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                phone_number:
+                  type: string
+                  description: Optional new/updated international number.
+                replace:
+                  type: boolean
+                  description: Explicitly replace old linked credentials.
+      responses:
+        "202":
+          description: Fresh pairing attempt started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WhatsAppSessionResponse"
+        "400":
+          description: Phone number required or pairing unsupported
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: "Account is already linked; request requires `replace: true`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/whatsapp/pairing/subscribe:
+    post:
+      tags: [whatsapp]
+      operationId: subscribeWhatsAppPairing
+      summary: Re-emit the current pairing state/code over the WebSocket
+      description: |
+        Emits `whatsapp.pairing_state` (and `whatsapp.pairing_code` while the
+        code is valid) to the authenticated user's WebSocket subscribers and
+        returns the same state. Useful after a reconnect or missed event.
+      responses:
+        "200":
+          description: Current pairing state replayed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pairing]
+                properties:
+                  pairing:
+                    $ref: "#/components/schemas/WhatsAppPairing"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/whatsapp/pairing/abandon:
+    post:
+      tags: [whatsapp]
+      operationId: abandonWhatsAppPairing
+      summary: Abandon an unfinished pairing attempt (alias of /whatsapp/stop)
+      description: |
+        Stops an unfinished pairing attempt and clears its code. A connected
+        or reconnecting account is left untouched; use `/whatsapp/logout` to
+        unlink it.
+      responses:
+        "200":
+          description: Account is connected; nothing was stopped
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WhatsAppSessionResponse"
+        "202":
+          description: Pairing abandoned and code cleared
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WhatsAppSessionResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/v1/whatsapp/stop:
     post:
       tags: [whatsapp]
@@ -3364,21 +3522,13 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                required: [status]
-                properties:
-                  status:
-                    $ref: "#/components/schemas/WhatsAppStatus"
+                $ref: "#/components/schemas/WhatsAppSessionResponse"
         "202":
-          description: Session stopped
+          description: Session stopped and pairing abandoned
           content:
             application/json:
               schema:
-                type: object
-                required: [status]
-                properties:
-                  status:
-                    $ref: "#/components/schemas/WhatsAppStatus"
+                $ref: "#/components/schemas/WhatsAppSessionResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "502":
@@ -3767,6 +3917,8 @@ paths:
         - presence
         - typing
         - whatsapp.qr
+        - whatsapp.pairing_code
+        - whatsapp.pairing_state
         - whatsapp.status
         - user.updated
         - error
@@ -7186,6 +7338,71 @@ components:
           type: string
           format: date-time
 
+    WhatsAppPairingPhase:
+      type: string
+      enum:
+        [idle, starting, code_ready, qr, linked, expired, failed, abandoned, unavailable]
+
+    WhatsAppPairing:
+      type: object
+      required:
+        - phase
+        - active
+        - code
+        - phone_number
+        - expires_at
+        - retryable
+        - error
+        - error_code
+        - device_name
+        - linked_device_name
+        - updated_at
+      properties:
+        phase:
+          $ref: "#/components/schemas/WhatsAppPairingPhase"
+        active:
+          type: boolean
+          description: True while an attempt can still complete without starting over.
+        code:
+          type: [string, "null"]
+          description: Present only while `phase == code_ready` and unexpired; never logged.
+        phone_number:
+          type: [string, "null"]
+        expires_at:
+          type: [string, "null"]
+          format: date-time
+        retryable:
+          type: boolean
+          description: Whether a fresh attempt may be requested now.
+        error:
+          type: [string, "null"]
+          description: Human-readable failure sentence, if any.
+        error_code:
+          type: [string, "null"]
+          description: |
+            Stable reason: `pairing_expired`, `pairing_timeout`,
+            `already_linked`, `unsupported`, `pairing_rate_limited`,
+            `pairing_wrong_number`, `pairing_rejected`, `pairing_unavailable`,
+            `device_removed`, `logged_out`, `network`.
+        device_name:
+          type: [string, "null"]
+          description: Device label shown by WhatsApp for this companion.
+        linked_device_name:
+          type: [string, "null"]
+          description: Label of the currently linked device, when known.
+        updated_at:
+          type: string
+          format: date-time
+
+    WhatsAppSessionResponse:
+      type: object
+      required: [status, pairing]
+      properties:
+        status:
+          $ref: "#/components/schemas/WhatsAppStatus"
+        pairing:
+          $ref: "#/components/schemas/WhatsAppPairing"
+
     Contact:
       type: object
       required: [id, name, nickname, phone_number, avatar_url, alias_ids]
@@ -7991,6 +8208,44 @@ components:
             expires_at:
               type: string
               format: date-time
+
+    WhatsAppPairingCodeEvent:
+      type: object
+      required: [type, data]
+      properties:
+        type:
+          type: string
+          const: whatsapp.pairing_code
+        data:
+          type: object
+          required: [code, phone_number, expires_at]
+          properties:
+            code:
+              type: string
+              description: 8-character pairing code; never logged.
+            phone_number:
+              type: string
+            expires_at:
+              type: string
+              format: date-time
+            phase:
+              $ref: "#/components/schemas/WhatsAppPairingPhase"
+            retryable:
+              type: boolean
+            device_name:
+              type: [string, "null"]
+            linked_device_name:
+              type: [string, "null"]
+
+    WhatsAppPairingStateEvent:
+      type: object
+      required: [type, data]
+      properties:
+        type:
+          type: string
+          const: whatsapp.pairing_state
+        data:
+          $ref: "#/components/schemas/WhatsAppPairing"
 
     WhatsAppStatusEvent:
       type: object
