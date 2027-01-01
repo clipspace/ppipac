@@ -596,6 +596,178 @@ describe("outbox runner", () => {
     h.runner.stop();
   });
 
+  it("downgrades a refused native private reply to clean fallback text once", async () => {
+    const h = setup();
+    await h.runner.start("u1");
+    const snapshot = {
+      private_reply: true,
+      source_chat_id: "group-1",
+      source_chat_title: "Friends",
+      source_sender_name: "Ada",
+      source_sender_id: "u2",
+      source_message_id: "group-msg-1",
+      source_remote_id: null,
+      source_kind: "text",
+      source_text_snapshot: "hello there",
+      source_media_kind: null,
+      source_view_once: false,
+      source_deleted: false,
+    } as const;
+    await h.store.enqueueEntry("u1", {
+      id: "private-1",
+      client_id: "cid-private",
+      chat_id: "chat-1",
+      body: {
+        client_id: "cid-private",
+        text: "my reply",
+        private_reply_message_id: "group-msg-1",
+        private_reply_snapshot: snapshot,
+      },
+    });
+    h.api.sendMessage
+      .mockRejectedValueOnce({
+        status: 409,
+        code: "private_reply_unsupported",
+        message: "unsupported",
+      })
+      .mockResolvedValueOnce(
+        savedMessage({
+          client_id: "cid-private",
+          text: "↪︎ Ada (Friends): hello there\n\nmy reply",
+        }),
+      );
+    await h.runner.flush();
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(2);
+    const first = h.api.sendMessage.mock.calls[0]?.[1] as BetaMessageCreate;
+    const second = h.api.sendMessage.mock.calls[1]?.[1] as BetaMessageCreate;
+    expect(first.private_reply_message_id).toBe("group-msg-1");
+    expect(first).not.toHaveProperty("private_reply_snapshot");
+    expect(second).not.toHaveProperty("private_reply_message_id");
+    expect(second).not.toHaveProperty("private_reply_snapshot");
+    expect(second.client_id).toBe("cid-private");
+    expect(second.text).toBe("↪︎ Ada (Friends): hello there\n\nmy reply");
+    expect(h.store.getEntries("u1")).toEqual([]);
+    expect(h.results.filter((event) => event.kind === "sent")).toHaveLength(1);
+    const downgradedIndex = h.results.findIndex(
+      (event) => event.kind === "downgraded",
+    );
+    const sentIndex = h.results.findIndex((event) => event.kind === "sent");
+    expect(downgradedIndex).toBeGreaterThanOrEqual(0);
+    expect(sentIndex).toBeGreaterThan(downgradedIndex);
+    expect(h.results[downgradedIndex]).toMatchObject({
+      kind: "downgraded",
+      reason: "private_reply",
+    });
+  });
+
+  it("keeps native private reply fields and client id across retryable failures", async () => {
+    const h = setup();
+    await h.runner.start("u1");
+    await h.store.enqueueEntry("u1", {
+      id: "private-retry",
+      client_id: "cid-private-retry",
+      chat_id: "chat-1",
+      body: {
+        client_id: "cid-private-retry",
+        text: "my reply",
+        private_reply_message_id: "group-msg-1",
+        private_reply_snapshot: {
+          private_reply: true,
+          source_chat_id: "group-1",
+          source_chat_title: "Friends",
+          source_sender_name: "Ada",
+          source_sender_id: "u2",
+          source_message_id: "group-msg-1",
+          source_remote_id: null,
+          source_kind: "text",
+          source_text_snapshot: "hello there",
+          source_media_kind: null,
+          source_view_once: false,
+          source_deleted: false,
+        },
+      },
+    });
+    h.api.sendMessage
+      .mockRejectedValueOnce({ status: 0, code: "network_error" })
+      .mockResolvedValueOnce(
+        savedMessage({
+          client_id: "cid-private-retry",
+          text: "my reply",
+        }),
+      );
+    await h.runner.flush();
+    const queued = h.store.getEntry("u1", "private-retry")!;
+    expect(queued.status).toBe("queued");
+    expect(queued.body.private_reply_message_id).toBe("group-msg-1");
+    expect(queued.body.private_reply_snapshot).toBeDefined();
+    expect(h.timerDelay()).toBe(2_000);
+    h.advance(2_000);
+    await h.runner.flush();
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(2);
+    const first = h.api.sendMessage.mock.calls[0]?.[1] as BetaMessageCreate;
+    const second = h.api.sendMessage.mock.calls[1]?.[1] as BetaMessageCreate;
+    for (const call of [first, second]) {
+      expect(call.client_id).toBe("cid-private-retry");
+      expect(call.private_reply_message_id).toBe("group-msg-1");
+      expect(call).not.toHaveProperty("private_reply_snapshot");
+    }
+    expect(h.results.some((event) => event.kind === "downgraded")).toBe(false);
+    expect(h.store.getEntries("u1")).toEqual([]);
+  });
+
+  it("keeps the downgraded fallback body when its own send fails retryably", async () => {
+    const h = setup();
+    await h.runner.start("u1");
+    await h.store.enqueueEntry("u1", {
+      id: "private-2",
+      client_id: "cid-private-2",
+      chat_id: "chat-1",
+      body: {
+        client_id: "cid-private-2",
+        text: "my reply",
+        private_reply_message_id: "group-msg-1",
+        private_reply_snapshot: {
+          private_reply: true,
+          source_chat_id: "group-1",
+          source_chat_title: "Friends",
+          source_sender_name: "Ada",
+          source_sender_id: "u2",
+          source_message_id: "group-msg-1",
+          source_remote_id: null,
+          source_kind: "text",
+          source_text_snapshot: "hello there",
+          source_media_kind: null,
+          source_view_once: false,
+          source_deleted: false,
+        },
+      },
+    });
+    h.api.sendMessage
+      .mockRejectedValueOnce({ status: 409, code: "private_reply_unsupported" })
+      .mockRejectedValueOnce({ status: 0, code: "network_error" })
+      .mockResolvedValueOnce(
+        savedMessage({
+          client_id: "cid-private-2",
+          text: "↪︎ Ada (Friends): hello there\n\nmy reply",
+        }),
+      );
+    await h.runner.flush();
+    const queued = h.store.getEntry("u1", "private-2")!;
+    expect(queued.status).toBe("queued");
+    expect(queued.body).not.toHaveProperty("private_reply_message_id");
+    expect(queued.body).not.toHaveProperty("private_reply_snapshot");
+    expect(queued.body.text).toBe("↪︎ Ada (Friends): hello there\n\nmy reply");
+    expect(h.timerDelay()).toBe(2_000);
+    h.advance(2_000);
+    await h.runner.flush();
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(3);
+    const third = h.api.sendMessage.mock.calls[2]?.[1] as BetaMessageCreate;
+    expect(third.client_id).toBe("cid-private-2");
+    expect(third).not.toHaveProperty("private_reply_message_id");
+    expect(third.text).toBe("↪︎ Ada (Friends): hello there\n\nmy reply");
+    expect(h.store.getEntries("u1")).toEqual([]);
+  });
+
   it("marks permanent 4xx failures and retries with the same client_id on demand", async () => {
     const h = setup();
     await h.runner.start("u1");

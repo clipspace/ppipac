@@ -37,10 +37,19 @@ import {
   type OutboxMedia,
 } from "./outbox";
 import type { OutboxStore } from "./outbox-store";
+import {
+  isPrivateReplyFallbackError,
+  privateReplyFallbackEntryBody,
+} from "./private-reply";
 import type { BetaMessage, BetaMessageCreate } from "./types";
 
 export type OutboxResultEvent =
   | { kind: "sent"; entry: OutboxEntry; message: BetaMessage }
+  | {
+      kind: "downgraded";
+      entry: OutboxEntry;
+      reason: "private_reply";
+    }
   | {
       kind: "failed";
       entry: OutboxEntry;
@@ -359,23 +368,57 @@ export function createOutboxRunner(deps: OutboxRunnerDeps): OutboxRunner {
     await store.mutate(userId, (current) =>
       markOutboxSending(current, entryId),
     );
-    const latest = store.getEntry(userId, entryId);
+    let latest = store.getEntry(userId, entryId);
     if (!latest) return "continue";
-    const body = outboxSendBody(latest);
-    let saved: BetaMessage;
+    let body = outboxSendBody(latest);
+    let saved: BetaMessage | null = null;
     try {
       saved = await deps.sendMessage(latest.chat_id, body, latest);
     } catch (cause) {
       if (!store.getEntry(userId, entryId)) return "continue";
-      const failureClass = classifyOutboxFailure(cause);
-      if (failureClass === "paused" || paused || !deps.isUnlocked()) {
-        return failPaused(userId, latest, cause);
+      let activeCause = cause;
+      // A legacy server / unsupported source refuses the native cross-chat
+      // private reply. Downgrade exactly once to the clean formatted text
+      // fallback (same client_id and media, no duplicate on retry) and persist
+      // the rewritten body so every later retry stays consistent.
+      const fallbackBody = isPrivateReplyFallbackError(cause)
+        ? privateReplyFallbackEntryBody(latest.body)
+        : null;
+      if (fallbackBody) {
+        await store.mutate(userId, (current) =>
+          current.map((item) =>
+            item.id === entryId ? { ...item, body: fallbackBody } : item,
+          ),
+        );
+        const updated = store.getEntry(userId, entryId);
+        if (!updated) return "continue";
+        latest = updated;
+        emit({
+          kind: "downgraded",
+          entry: latest,
+          reason: "private_reply",
+        });
+        body = outboxSendBody(updated);
+        try {
+          saved = await deps.sendMessage(updated.chat_id, body, updated);
+        } catch (fallbackCause) {
+          if (!store.getEntry(userId, entryId)) return "continue";
+          activeCause = fallbackCause;
+          saved = null;
+        }
       }
-      if (failureClass === "retryable") {
-        return failRetryable(userId, latest, cause);
+      if (saved === null) {
+        const failureClass = classifyOutboxFailure(activeCause);
+        if (failureClass === "paused" || paused || !deps.isUnlocked()) {
+          return failPaused(userId, latest, activeCause);
+        }
+        if (failureClass === "retryable") {
+          return failRetryable(userId, latest, activeCause);
+        }
+        return failPermanent(userId, latest, activeCause);
       }
-      return failPermanent(userId, latest, cause);
     }
+    if (!saved) return "continue";
     // Cancelled while the HTTP request was in flight: do not resurrect the
     // row or emit a reconciliation.
     if (!store.getEntry(userId, entryId)) return "continue";

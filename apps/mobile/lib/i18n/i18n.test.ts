@@ -177,6 +177,48 @@ describe("dictionary completeness", () => {
     );
   });
 
+  it("has localized private-reply fallback and quote-jump copy in every locale", () => {
+    for (const locale of SUPPORTED_LOCALES) {
+      const dictionary = dictionaries[locale] ?? {};
+      for (const key of [
+        "privateReply.sourceLabel",
+        "privateReply.sourceLabelNoGroup",
+        "privateReply.fallbackQuote",
+        "privateReply.fallbackQuoteNoGroup",
+        "privateReply.fallbackNotice",
+        "chat.privateReplySourceUnavailable",
+        "message.privateReplyJump",
+        "message.privateReplyJumpNoGroup",
+      ] as const) {
+        expect(dictionary[key]?.trim(), `${locale} ${key}`).toBeTruthy();
+      }
+      expect(dictionary["privateReply.fallbackQuote"], locale).toContain(
+        "{sender}",
+      );
+      expect(dictionary["privateReply.fallbackQuote"], locale).toContain(
+        "{group}",
+      );
+      expect(dictionary["privateReply.fallbackQuote"], locale).toContain(
+        "{text}",
+      );
+      expect(dictionary["message.privateReplyJump"], locale).toContain(
+        "{sender}",
+      );
+      expect(dictionary["message.privateReplyJump"], locale).toContain(
+        "{group}",
+      );
+    }
+    expect(dictionaries.cs?.["chat.privateReplySourceUnavailable"]).not.toBe(
+      dictionaries.en?.["chat.privateReplySourceUnavailable"],
+    );
+    expect(dictionaries.cs?.["message.privateReplyJump"]).not.toBe(
+      dictionaries.en?.["message.privateReplyJump"],
+    );
+    expect(dictionaries.cs?.["privateReply.fallbackNotice"]).not.toBe(
+      dictionaries.en?.["privateReply.fallbackNotice"],
+    );
+  });
+
   it("has transcription copy in every locale with Czech translated and no hardcoded bridge label", () => {
     for (const locale of SUPPORTED_LOCALES) {
       const dictionary = dictionaries[locale] ?? {};

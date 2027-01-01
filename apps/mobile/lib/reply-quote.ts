@@ -26,7 +26,11 @@ import {
 import { translateCurrent } from "./i18n/locales";
 import { mentionSnippet } from "./mentions";
 import { senderLabel, type SenderContext } from "./sender-label";
-import type { BetaMessage } from "./types";
+import type {
+  BetaMessage,
+  BetaReplyPreview,
+  PrivateReplySnapshot,
+} from "./types";
 
 const DIRECTIONS: ReadonlySet<string> = new Set<Direction>([
   "incoming",
@@ -80,24 +84,336 @@ function normalizeMedia(input: unknown): MessageReplyMedia | null {
   return media;
 }
 
+function cleanDisplayLabel(value: unknown, max: number): string {
+  if (typeof value !== "string") return "";
+  const cleaned = value
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cleaned === "") return "";
+  if (cleaned.length <= max) return cleaned;
+  return `${cleaned.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
+}
+
+function normalizeMessageKind(value: unknown): MessageKind | null {
+  const kind = cleanString(value);
+  return kind !== null && MESSAGE_KINDS.has(kind) ? (kind as MessageKind) : null;
+}
+
+function normalizeMediaKind(value: unknown): MediaKind | null {
+  const kind = cleanString(value);
+  return kind !== null && MEDIA_KINDS.has(kind) ? (kind as MediaKind) : null;
+}
+
+/**
+ * Parse the cross-chat source snapshot stored with a native private reply.
+ * Accepts the fields at the top level or nested under `private_reply`.
+ */
+export function normalizePrivateReplySnapshot(
+  input: unknown,
+): PrivateReplySnapshot | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const record = input as Record<string, unknown>;
+  const nested = record.private_reply;
+  const nestedObject =
+    nested && typeof nested === "object" && !Array.isArray(nested)
+      ? (nested as Record<string, unknown>)
+      : null;
+  const source = nestedObject ? { ...record, ...nestedObject } : record;
+  const flag = record.private_reply === true || nestedObject !== null;
+  const sourceChatId = cleanString(source.source_chat_id);
+  const sourceChatTitle = cleanDisplayLabel(source.source_chat_title, 120) || null;
+  const sourceSenderName =
+    cleanDisplayLabel(source.source_sender_name, 80) || null;
+  const sourceSenderId = cleanString(source.source_sender_id);
+  const sourceMessageId = cleanString(source.source_message_id);
+  const sourceRemoteId = cleanString(source.source_remote_id);
+  const sourceKind = normalizeMessageKind(source.source_kind);
+  const sourceMediaKind = normalizeMediaKind(source.source_media_kind);
+  const sourceTextSnapshot = cleanString(source.source_text_snapshot);
+  const sourceViewOnce = source.source_view_once === true;
+  const sourceDeleted = source.source_deleted === true;
+  const marked =
+    flag ||
+    sourceChatId !== null ||
+    sourceChatTitle !== null ||
+    sourceSenderName !== null ||
+    sourceSenderId !== null ||
+    sourceMessageId !== null ||
+    sourceRemoteId !== null ||
+    sourceKind !== null ||
+    sourceMediaKind !== null ||
+    sourceTextSnapshot !== null ||
+    sourceViewOnce ||
+    sourceDeleted;
+  if (!marked) return null;
+  return {
+    private_reply: true,
+    source_chat_id: sourceChatId,
+    source_chat_title: sourceChatTitle,
+    source_sender_name: sourceSenderName,
+    source_sender_id: sourceSenderId,
+    source_message_id: sourceMessageId,
+    source_remote_id: sourceRemoteId,
+    source_kind: sourceKind,
+    source_text_snapshot:
+      sourceViewOnce || sourceDeleted ? null : sourceTextSnapshot,
+    source_media_kind: sourceMediaKind,
+    source_view_once: sourceViewOnce,
+    source_deleted: sourceDeleted,
+  };
+}
+
+/**
+ * Build a canonical private-reply snapshot from any server/cached message
+ * record: metadata may live in `raw_metadata`, on the hydrated `reply`
+ * preview, or mirrored on the message itself.
+ */
+export function privateReplySnapshotFromMessageRecord(
+  input: unknown,
+): PrivateReplySnapshot | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const record = input as Record<string, unknown>;
+  const reply =
+    record.reply && typeof record.reply === "object" && !Array.isArray(record.reply)
+      ? (record.reply as Record<string, unknown>)
+      : null;
+  const rawMetadata =
+    record.raw_metadata &&
+    typeof record.raw_metadata === "object" &&
+    !Array.isArray(record.raw_metadata)
+      ? (record.raw_metadata as Record<string, unknown>)
+      : null;
+  const quoted =
+    rawMetadata?.quoted_snapshot &&
+    typeof rawMetadata.quoted_snapshot === "object" &&
+    !Array.isArray(rawMetadata.quoted_snapshot)
+      ? (rawMetadata.quoted_snapshot as Record<string, unknown>)
+      : null;
+  const fromRecord = normalizePrivateReplySnapshot(record);
+  const fromRaw = normalizePrivateReplySnapshot(rawMetadata);
+  const fromQuoted = normalizePrivateReplySnapshot(quoted);
+  const fromReply = normalizePrivateReplySnapshot(reply);
+  const fromPending = normalizePrivateReplySnapshot(record.pending_private_reply);
+  if (!fromRecord && !fromRaw && !fromQuoted && !fromReply && !fromPending) {
+    return null;
+  }
+
+  const sourceChatId =
+    fromPending?.source_chat_id ??
+    fromQuoted?.source_chat_id ??
+    fromRaw?.source_chat_id ??
+    fromReply?.source_chat_id ??
+    fromRecord?.source_chat_id ??
+    null;
+  const sourceChatTitle =
+    fromPending?.source_chat_title ??
+    fromQuoted?.source_chat_title ??
+    fromRaw?.source_chat_title ??
+    fromReply?.source_chat_title ??
+    fromRecord?.source_chat_title ??
+    null;
+  const sourceSenderName =
+    fromPending?.source_sender_name ??
+    fromQuoted?.source_sender_name ??
+    fromRaw?.source_sender_name ??
+    fromReply?.source_sender_name ??
+    fromRecord?.source_sender_name ??
+    (cleanDisplayLabel(reply?.sender_name ?? quoted?.sender_name, 80) || null);
+  const sourceSenderId =
+    fromPending?.source_sender_id ??
+    fromQuoted?.source_sender_id ??
+    fromRaw?.source_sender_id ??
+    fromReply?.source_sender_id ??
+    fromRecord?.source_sender_id ??
+    cleanString(reply?.sender_id) ??
+    cleanString(quoted?.sender_remote_id);
+  const sourceRemoteId =
+    fromPending?.source_remote_id ??
+    fromQuoted?.source_remote_id ??
+    fromRaw?.source_remote_id ??
+    fromReply?.source_remote_id ??
+    fromRecord?.source_remote_id ??
+    cleanString(quoted?.remote_id);
+  const replyKind = normalizeMessageKind(reply?.kind ?? quoted?.kind);
+  const sourceKind =
+    fromPending?.source_kind ??
+    fromQuoted?.source_kind ??
+    fromRaw?.source_kind ??
+    fromReply?.source_kind ??
+    fromRecord?.source_kind ??
+    replyKind;
+  const replyMedia =
+    reply?.media && typeof reply.media === "object" && !Array.isArray(reply.media)
+      ? (reply.media as Record<string, unknown>)
+      : null;
+  const sourceMediaKind =
+    fromPending?.source_media_kind ??
+    fromQuoted?.source_media_kind ??
+    fromRaw?.source_media_kind ??
+    fromReply?.source_media_kind ??
+    fromRecord?.source_media_kind ??
+    normalizeMediaKind(replyMedia?.kind) ??
+    normalizeMediaKind(quoted?.media_kind) ??
+    (sourceKind !== null ? previewKindMedia(sourceKind) : null);
+  const deleted =
+    fromPending?.source_deleted === true ||
+    fromQuoted?.source_deleted === true ||
+    fromRaw?.source_deleted === true ||
+    fromReply?.source_deleted === true ||
+    fromRecord?.source_deleted === true ||
+    reply?.deleted === true ||
+    quoted?.deleted === true;
+  const viewOnce =
+    fromPending?.source_view_once === true ||
+    fromQuoted?.source_view_once === true ||
+    fromRaw?.source_view_once === true ||
+    fromReply?.source_view_once === true ||
+    fromRecord?.source_view_once === true ||
+    quoted?.view_once === true;
+  let sourceTextSnapshot =
+    fromPending?.source_text_snapshot ??
+    fromQuoted?.source_text_snapshot ??
+    fromRaw?.source_text_snapshot ??
+    fromReply?.source_text_snapshot ??
+    fromRecord?.source_text_snapshot ??
+    null;
+  if (sourceTextSnapshot === null && !deleted && !viewOnce) {
+    sourceTextSnapshot = cleanString(reply?.text) ?? cleanString(quoted?.text_snippet);
+  }
+  const sourceMessageId =
+    fromPending?.source_message_id ??
+    fromQuoted?.source_message_id ??
+    fromRaw?.source_message_id ??
+    fromReply?.source_message_id ??
+    fromRecord?.source_message_id ??
+    cleanString(record.reply_to) ??
+    cleanString(reply?.id);
+  return {
+    private_reply: true,
+    source_chat_id: sourceChatId,
+    source_chat_title: sourceChatTitle,
+    source_sender_name: sourceSenderName,
+    source_sender_id: sourceSenderId,
+    source_message_id: sourceMessageId,
+    source_remote_id: sourceRemoteId,
+    source_kind: sourceKind,
+    source_text_snapshot: deleted || viewOnce ? null : sourceTextSnapshot,
+    source_media_kind: sourceMediaKind,
+    source_view_once: viewOnce,
+    source_deleted: deleted,
+  };
+}
+
+/** Build the reply-preview shown on an optimistic/local private reply row. */
+export function privateReplyPreviewFromSnapshot(
+  snapshot: PrivateReplySnapshot,
+): BetaReplyPreview {
+  return mergePrivateReplyIntoPreview(null, snapshot);
+}
+
+function mergePrivateReplyIntoPreview(
+  preview: BetaReplyPreview | null,
+  snapshot: PrivateReplySnapshot,
+): BetaReplyPreview {
+  const base: BetaReplyPreview = preview ?? {
+    id: snapshot.source_message_id,
+    direction: "incoming",
+    sender_id: snapshot.source_sender_id,
+    sender_name: snapshot.source_sender_name,
+    kind: snapshot.source_kind,
+    text: snapshot.source_text_snapshot,
+    media: snapshot.source_media_kind
+      ? { kind: snapshot.source_media_kind }
+      : null,
+    deleted: snapshot.source_deleted,
+  };
+  const deleted = Boolean(base.deleted || snapshot.source_deleted);
+  const sourceFields: Partial<BetaReplyPreview> = {
+    private_reply: true,
+    source_chat_id: snapshot.source_chat_id,
+    source_chat_title: snapshot.source_chat_title,
+    source_sender_name: snapshot.source_sender_name ?? base.sender_name ?? null,
+    source_sender_id: snapshot.source_sender_id,
+    source_message_id:
+      snapshot.source_message_id ?? base.id ?? null,
+    source_remote_id: snapshot.source_remote_id,
+    source_kind: snapshot.source_kind,
+    source_text_snapshot: snapshot.source_text_snapshot,
+    source_media_kind: snapshot.source_media_kind,
+    source_view_once: snapshot.source_view_once,
+    source_deleted: deleted,
+  };
+  if (deleted) {
+    return {
+      id: base.id ?? snapshot.source_message_id,
+      deleted: true,
+      ...(base.created_at !== undefined && base.created_at !== null
+        ? { created_at: base.created_at }
+        : {}),
+      ...sourceFields,
+      source_deleted: true,
+      source_view_once: snapshot.source_view_once,
+    };
+  }
+  if (snapshot.source_view_once) {
+    return {
+      ...base,
+      id: base.id ?? snapshot.source_message_id,
+      direction: base.direction ?? "incoming",
+      kind: base.kind ?? snapshot.source_kind,
+      text: null,
+      media: null,
+      deleted: false,
+      ...sourceFields,
+      source_view_once: true,
+    };
+  }
+  return {
+    ...base,
+    id: base.id ?? snapshot.source_message_id,
+    direction: base.direction ?? "incoming",
+    sender_id: base.sender_id ?? snapshot.source_sender_id,
+    sender_name: base.sender_name ?? snapshot.source_sender_name,
+    kind: base.kind ?? snapshot.source_kind,
+    text: base.text ?? snapshot.source_text_snapshot,
+    media:
+      base.media ??
+      (snapshot.source_media_kind
+        ? { kind: snapshot.source_media_kind }
+        : null),
+    deleted: false,
+    ...sourceFields,
+  };
+}
+
 /**
  * Validate and bound a server/cache reply preview. Deleted previews are
  * reduced to `{ id, deleted: true, created_at }` so malformed payloads can
- * never smuggle deleted content through the quote block.
+ * never smuggle deleted content through the quote block. Native private
+ * reply source metadata is kept so the quote card can show and jump to the
+ * source group chat.
  */
 export function normalizeReplyPreview(
   input: unknown,
-): MessageReplyPreview | null {
+): BetaReplyPreview | null {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
   const record = input as Record<string, unknown>;
   const id = cleanString(record.id);
   const createdAt = cleanString(record.created_at);
+  const privateMeta = normalizePrivateReplySnapshot(record);
   if (record.deleted === true) {
-    return {
+    const deleted: BetaReplyPreview = {
       id,
       deleted: true,
       ...(createdAt !== null ? { created_at: createdAt } : {}),
     };
+    return privateMeta
+      ? mergePrivateReplyIntoPreview(deleted, {
+          ...privateMeta,
+          source_deleted: true,
+        })
+      : deleted;
   }
   const directionValue = cleanString(record.direction);
   const direction =
@@ -106,11 +422,7 @@ export function normalizeReplyPreview(
       : null;
   const senderId = cleanString(record.sender_id);
   const senderName = cleanString(record.sender_name);
-  const kindValue = cleanString(record.kind);
-  const kind =
-    kindValue !== null && MESSAGE_KINDS.has(kindValue)
-      ? (kindValue as MessageKind)
-      : null;
+  const kind = normalizeMessageKind(record.kind);
   const text = cleanString(record.text);
   const media = normalizeMedia(record.media);
   if (
@@ -121,11 +433,12 @@ export function normalizeReplyPreview(
     kind === null &&
     text === null &&
     media === null &&
-    createdAt === null
+    createdAt === null &&
+    privateMeta === null
   ) {
     return null;
   }
-  return {
+  const base: BetaReplyPreview = {
     id,
     direction,
     sender_id: senderId,
@@ -136,6 +449,7 @@ export function normalizeReplyPreview(
     deleted: false,
     ...(createdAt !== null ? { created_at: createdAt } : {}),
   };
+  return privateMeta ? mergePrivateReplyIntoPreview(base, privateMeta) : base;
 }
 
 function serverViewOnceLabel(kind: MessageKind | null): string {
@@ -221,15 +535,23 @@ export function replyPreviewFromQuotedSnapshot(
 
 /**
  * The best available preview for a message: the server-hydrated `reply`
- * first, then the bridge `quoted_snapshot` stored in `raw_metadata`.
+ * first, the cross-chat private-reply source snapshot, then the bridge
+ * `quoted_snapshot` stored in `raw_metadata`.
  */
-export function replyPreviewForMessage(
-  message: Pick<BetaMessage, "reply" | "raw_metadata">,
-): MessageReplyPreview | null {
-  return (
-    normalizeReplyPreview(message.reply) ??
-    replyPreviewFromQuotedSnapshot(message.raw_metadata)
-  );
+export function replyPreviewForMessage(message: {
+  reply?: unknown;
+  raw_metadata?: unknown;
+  reply_to?: string | null;
+  [key: string]: unknown;
+} | null | undefined): BetaReplyPreview | null {
+  if (!message || typeof message !== "object") return null;
+  const normalized = normalizeReplyPreview(message.reply);
+  const quoted = replyPreviewFromQuotedSnapshot(message.raw_metadata);
+  const snapshot = privateReplySnapshotFromMessageRecord(message);
+  if (snapshot) {
+    return mergePrivateReplyIntoPreview(normalized ?? quoted, snapshot);
+  }
+  return normalized ?? quoted;
 }
 
 /**
@@ -315,11 +637,33 @@ function localizedViewOnceLabel(
   });
 }
 
+function viewOnceSnippetLabel(
+  kind: MessageKind | null,
+  mediaKind: MediaKind | null,
+): string {
+  const effective = previewKindMedia(kind) ?? mediaKind;
+  if (effective === null) return translateCurrent("format.viewOnceGeneric");
+  return translateCurrent("format.viewOnceMedia", {
+    kind: mediaKindLabel(effective).toLowerCase(),
+  });
+}
+
+export type ReplyPreviewWithPrivateMeta = MessageReplyPreview &
+  Partial<BetaReplyPreview>;
+
 function previewSnippet(
-  preview: MessageReplyPreview,
+  preview: ReplyPreviewWithPrivateMeta,
   mentionNames?: ReadonlyMap<string, string>,
 ): string {
-  if (preview.deleted) return translateCurrent("chat.action.deletedMessage");
+  if (preview.deleted || preview.source_deleted === true) {
+    return translateCurrent("chat.action.deletedMessage");
+  }
+  if (preview.source_view_once === true) {
+    return viewOnceSnippetLabel(
+      preview.source_kind ?? preview.kind ?? null,
+      preview.source_media_kind ?? preview.media?.kind ?? null,
+    );
+  }
   const viewOnce = localizedViewOnceLabel(preview);
   if (viewOnce !== null) return viewOnce;
   const text = preview.text?.trim() ?? "";
@@ -329,10 +673,58 @@ function previewSnippet(
     }
     return mentionSnippet(text, mentionNames);
   }
-  if (preview.media) {
-    return mediaLabelFor(preview.media.kind, preview.kind ?? null);
+  const mediaKind = preview.media?.kind ?? preview.source_media_kind ?? null;
+  if (mediaKind !== null) {
+    return mediaLabelFor(mediaKind, preview.kind ?? preview.source_kind ?? null);
   }
-  return kindLabel(preview.kind ?? null);
+  return kindLabel(preview.kind ?? preview.source_kind ?? null);
+}
+
+/** Localized snippet for any reply/private-reply preview (composer + bubble). */
+export function replyPreviewText(
+  preview: MessageReplyPreview,
+  mentionNames?: ReadonlyMap<string, string>,
+): string {
+  return previewSnippet(preview as ReplyPreviewWithPrivateMeta, mentionNames);
+}
+
+export interface PrivateReplySourceLabelInput {
+  source_sender_name?: string | null;
+  source_chat_title?: string | null;
+  sender_name?: string | null;
+  sourceSenderName?: string | null;
+  sourceChatTitle?: string | null;
+  senderName?: string | null;
+}
+
+/** Clean, one-line sender/group parts for a private-reply quote card. */
+export function privateReplySourceParts(
+  input: PrivateReplySourceLabelInput,
+): { sender: string; group: string | null } {
+  const sender =
+    cleanDisplayLabel(
+      input.source_sender_name ??
+        input.sourceSenderName ??
+        input.sender_name ??
+        input.senderName,
+      80,
+    ) || translateCurrent("beta.unknownMember");
+  const group =
+    cleanDisplayLabel(
+      input.source_chat_title ?? input.sourceChatTitle,
+      120,
+    ) || null;
+  return { sender, group };
+}
+
+/** `Sender · Group` (or just `Sender`) used in quote cards and banners. */
+export function privateReplySourceLabel(
+  input: PrivateReplySourceLabelInput,
+): string {
+  const { sender, group } = privateReplySourceParts(input);
+  return group
+    ? translateCurrent("privateReply.sourceLabel", { sender, group })
+    : translateCurrent("privateReply.sourceLabelNoGroup", { sender });
 }
 
 function targetSnippet(
@@ -362,12 +754,35 @@ function targetSnippet(
   return messageSnippet(target) || translateCurrent("format.messageFallback");
 }
 
+function hasPrivateReplyMeta(
+  preview: ReplyPreviewWithPrivateMeta,
+): boolean {
+  return (
+    preview.private_reply === true ||
+    preview.source_chat_id != null ||
+    preview.source_chat_title != null ||
+    preview.source_sender_name != null ||
+    preview.source_message_id != null
+  );
+}
+
 function previewAuthor(
-  preview: MessageReplyPreview,
+  preview: ReplyPreviewWithPrivateMeta,
   senderContext: SenderContext,
   selfIds?: readonly string[],
   userId?: string | null,
 ): string {
+  if (
+    hasPrivateReplyMeta(preview) &&
+    (preview.source_sender_name?.trim() ||
+      preview.sender_name?.trim() ||
+      preview.source_chat_title?.trim())
+  ) {
+    return privateReplySourceLabel({
+      source_sender_name: preview.source_sender_name ?? preview.sender_name,
+      source_chat_title: preview.source_chat_title,
+    });
+  }
   const senderId = preview.sender_id?.trim() ?? "";
   const hasIdentity =
     preview.direction != null ||
@@ -398,6 +813,19 @@ export interface ReplyQuoteView {
   quotedHasMedia: boolean;
   state: "ready" | "loading" | "unavailable";
   deleted: boolean;
+  /** Kind icon data for the quote card. */
+  kind?: MessageKind | null;
+  mediaKind?: MediaKind | null;
+  /** Present for native cross-chat private replies. */
+  privateReply?: boolean;
+  sourceChatId?: string | null;
+  sourceChatTitle?: string | null;
+  sourceSenderName?: string | null;
+  sourceMessageId?: string | null;
+  sourceKind?: MessageKind | null;
+  sourceMediaKind?: MediaKind | null;
+  sourceViewOnce?: boolean;
+  sourceDeleted?: boolean;
 }
 
 export interface ReplyQuoteInput {
@@ -433,12 +861,32 @@ export function resolveReplyQuote({
   const hasQuote = Boolean(message.reply_to || preview);
   if (!hasQuote) return null;
   if (preview) {
+    const privateReply = hasPrivateReplyMeta(preview);
+    const deleted = preview.deleted || preview.source_deleted === true;
     return {
       author: previewAuthor(preview, senderContext, selfIds, userId),
       snippet: previewSnippet(preview, mentionNames),
-      quotedHasMedia: Boolean(preview.media),
+      quotedHasMedia: Boolean(preview.media || preview.source_media_kind),
       state: "ready",
-      deleted: preview.deleted,
+      deleted,
+      kind: preview.kind ?? preview.source_kind ?? null,
+      mediaKind: preview.media?.kind ?? preview.source_media_kind ?? null,
+      ...(privateReply
+        ? {
+            privateReply: true,
+            sourceChatId: preview.source_chat_id ?? null,
+            sourceChatTitle: preview.source_chat_title ?? null,
+            sourceSenderName:
+              preview.source_sender_name ?? preview.sender_name ?? null,
+            sourceMessageId:
+              preview.source_message_id ?? preview.id ?? null,
+            sourceKind: preview.source_kind ?? preview.kind ?? null,
+            sourceMediaKind:
+              preview.source_media_kind ?? preview.media?.kind ?? null,
+            sourceViewOnce: preview.source_view_once === true,
+            sourceDeleted: deleted,
+          }
+        : {}),
     };
   }
   if (target) {
@@ -451,6 +899,8 @@ export function resolveReplyQuote({
       quotedHasMedia: Boolean(target.media),
       state: "ready",
       deleted: target.deleted,
+      kind: target.kind,
+      mediaKind: target.media?.kind ?? null,
     };
   }
   if (targetUnavailable) {

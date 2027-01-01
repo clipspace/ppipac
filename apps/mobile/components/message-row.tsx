@@ -133,7 +133,11 @@ import {
   messageSnippet,
 } from "@/lib/format";
 import { isMessagePinned } from "@/lib/pinned-message";
-import { resolveReplyQuote } from "@/lib/reply-quote";
+import { resolveReplyQuote, type ReplyQuoteView } from "@/lib/reply-quote";
+import {
+  splitLegacyQuotedText,
+  type PrivateReplyJumpTarget,
+} from "@/lib/private-reply";
 import { resolveSystemMessage } from "@/lib/system-message";
 import {
   isLocalSend,
@@ -217,6 +221,8 @@ interface MessageRowProps {
   onReply: (message: BetaMessage) => void;
   /** Tapping the quoted block jumps to the message it replies to. */
   onQuotePress?: (messageId: string) => void;
+  /** Tapping a cross-chat private-reply quote opens its source group chat. */
+  onPrivateQuotePress?: (target: PrivateReplyJumpTarget) => void;
   onActions: (message: BetaMessage) => void;
   /** True only for the newest outgoing message with receipts in the thread. */
   showSeenBy?: boolean;
@@ -255,6 +261,30 @@ interface MessageRowProps {
     message: BetaMessage,
     emoji: string,
   ) => boolean | Promise<boolean> | void;
+}
+
+function replyQuoteIcon(view: ReplyQuoteView): IconName | null {
+  if (view.deleted || view.sourceDeleted) return null;
+  if (view.sourceViewOnce) return "eye";
+  const kind = view.sourceKind ?? view.kind ?? null;
+  if (kind === "poll") return "poll";
+  if (kind === "call") return "phone";
+  if (kind === "voice") return "mic";
+  const mediaKind = view.sourceMediaKind ?? view.mediaKind ?? null;
+  switch (mediaKind) {
+    case "image":
+      return "image";
+    case "video":
+      return "video";
+    case "audio":
+      return "audio";
+    case "document":
+      return "document";
+    case "sticker":
+      return "sticker";
+    default:
+      return null;
+  }
 }
 
 const QUICK_REACTION_EMOJI = "❤️";
@@ -1017,6 +1047,7 @@ export const MessageRow = memo(function MessageRow({
   onCancelSending,
   onReply,
   onQuotePress,
+  onPrivateQuotePress,
   onActions,
   onOpenSeenBy,
   onOpenReactions,
@@ -1069,6 +1100,31 @@ export const MessageRow = memo(function MessageRow({
     : null;
   const quoteJumpId =
     message.reply_to ?? message.reply?.id ?? null;
+  const privateQuoteTarget: PrivateReplyJumpTarget | null =
+    replyQuote?.privateReply === true
+      ? {
+          sourceChatId: replyQuote.sourceChatId ?? null,
+          sourceMessageId: replyQuote.sourceMessageId ?? null,
+          sourceChatTitle: replyQuote.sourceChatTitle ?? null,
+          sourceSenderName: replyQuote.sourceSenderName ?? null,
+        }
+      : null;
+  const quoteA11yLabel = privateQuoteTarget
+    ? privateQuoteTarget.sourceChatTitle
+      ? t("message.privateReplyJump", {
+          sender:
+            privateQuoteTarget.sourceSenderName ?? t("beta.unknownMember"),
+          group: privateQuoteTarget.sourceChatTitle,
+        })
+      : t("message.privateReplyJumpNoGroup", {
+          sender:
+            privateQuoteTarget.sourceSenderName ?? t("beta.unknownMember"),
+        })
+    : t("message.jumpToReplied");
+  const quoteIcon = replyQuote ? replyQuoteIcon(replyQuote) : null;
+  const legacyQuote = message.text
+    ? splitLegacyQuotedText(message.text)
+    : null;
   /** Linked caption half of a split media+caption send, when present. */
   const caption = captionMessage ?? null;
   const captionId = caption?.id ?? null;
@@ -1746,11 +1802,13 @@ export const MessageRow = memo(function MessageRow({
   const composedLabel = [
     senderName,
     formatTime(message.timestamp),
-    message.text ??
-      caption?.text ??
-      (message.media || message.poll || message.view_once
-        ? messageSnippet(message)
-        : t("message.messageDeleted")),
+    legacyQuote !== null
+      ? [legacyQuote.quote, legacyQuote.body].filter(Boolean).join(". ")
+      : message.text ??
+        caption?.text ??
+        (message.media || message.poll || message.view_once
+          ? messageSnippet(message)
+          : t("message.messageDeleted")),
     message.edited_at || caption?.edited_at ? t("message.edited") : "",
     isMessagePinned(message) ? t("chat.pinnedIndicator") : "",
     deliveryLabel(message.status),
@@ -1772,6 +1830,7 @@ export const MessageRow = memo(function MessageRow({
   // row below it, and a failed send brings a button instead of a timestamp.
   const timeCanHugText =
     Boolean(message.text) &&
+    legacyQuote === null &&
     !showPoll &&
     !hasMedia &&
     !missingMedia &&
@@ -1809,6 +1868,46 @@ export const MessageRow = memo(function MessageRow({
     : bubbleMetaInk(bubbleTokens, outgoing);
   const readTick = tickInk(variant, colors.accent);
   const pinnedActive = isMessagePinned(message);
+  /** Shared link/mention renderer for plain and legacy-quote body text. */
+  const renderLinkedText = (value: string) =>
+    linkify(value, mentionNames).map((part, index) =>
+      part.type === "link" ? (
+        <AppText
+          key={`${part.value}-${index}`}
+          variant="reading"
+          color={linkInk}
+          style={styles.link}
+          onPress={() => {
+            if (part.href && isInstagramReelUrl(part.href)) {
+              setInstagramLink(part.href);
+              return;
+            }
+            if (part.href) void Linking.openURL(part.href);
+          }}
+          accessibilityRole="link"
+        >
+          {part.value}
+        </AppText>
+      ) : part.type === "mention" ? (
+        <AppText
+          key={`${part.value}-${index}`}
+          variant="reading"
+          color={linkInk}
+          style={styles.mention}
+        >
+          {part.value}
+        </AppText>
+      ) : (
+        <AppText
+          key={`text-${index}`}
+          variant="reading"
+          color={ink}
+          style={styles.text}
+        >
+          {part.value}
+        </AppText>
+      ),
+    );
   // A latched single line reserves the meta box before it joins the line, so
   // the text is not laid out twice.
   const reservedMeta =
@@ -2045,9 +2144,13 @@ export const MessageRow = memo(function MessageRow({
           {replyQuote ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={t("message.jumpToReplied")}
+              accessibilityLabel={quoteA11yLabel}
               accessibilityHint={t("message.jumpToRepliedHint")}
               onPress={() => {
+                if (privateQuoteTarget && onPrivateQuotePress) {
+                  onPrivateQuotePress(privateQuoteTarget);
+                  return;
+                }
                 if (quoteJumpId) onQuotePress?.(quoteJumpId);
               }}
               onLongPress={() => {
@@ -2065,17 +2168,24 @@ export const MessageRow = memo(function MessageRow({
                 pressed ? styles.replyQuotePressed : null,
               ]}
             >
-              {quoteLayout?.showAuthor ? (
-                <AppText
-                  variant="micro"
-                  // Both sides use the bubble's own body ink so the author and
-                  // snippet stay readable on the quote's tinted shade.
-                  color={ink}
-                  style={styles.replyAuthor}
-                  numberOfLines={quoteLayout.authorNumberOfLines}
-                >
-                  {replyAuthor}
-                </AppText>
+              {quoteLayout?.showAuthor || quoteIcon ? (
+                <View style={styles.replyAuthorRow}>
+                  {quoteIcon ? (
+                    <Icon name={quoteIcon} size={12} color={ink} />
+                  ) : null}
+                  {quoteLayout?.showAuthor ? (
+                    <AppText
+                      variant="micro"
+                      // Both sides use the bubble's own body ink so the author and
+                      // snippet stay readable on the quote's tinted shade.
+                      color={ink}
+                      style={[styles.replyAuthor, styles.replyAuthorText]}
+                      numberOfLines={quoteLayout.authorNumberOfLines}
+                    >
+                      {replyAuthor}
+                    </AppText>
+                  ) : null}
+                </View>
               ) : null}
               {quoteLayout?.showSnippet ? (
                 <AppText
@@ -2304,60 +2414,48 @@ export const MessageRow = memo(function MessageRow({
               alignEnd={outgoing}
             />
           ) : message.text && !showPoll ? (
-            <View
-              style={[
-                styles.textBlock,
-                reservedMeta > 0 ? { paddingRight: reservedMeta } : null,
-              ]}
-            >
-              <AppText
-                variant="reading"
-                color={ink}
-                style={styles.text}
-                onTextLayout={measureText}
-                onLayout={measureTextBox}
-              >
-                {linkify(message.text, mentionNames).map((part, index) =>
-                  part.type === "link" ? (
+            legacyQuote ? (
+              <View style={styles.legacyQuoteWrap}>
+                <View style={styles.legacyQuoteBlock}>
+                  <AppText
+                    variant="micro"
+                    color={metaInk}
+                    style={styles.legacyQuoteText}
+                  >
+                    {legacyQuote.quote}
+                  </AppText>
+                </View>
+                {legacyQuote.body ? (
+                  <View style={styles.textBlock}>
                     <AppText
-                      key={`${part.value}-${index}`}
-                      variant="reading"
-                      color={linkInk}
-                      style={styles.link}
-                      onPress={() => {
-                        if (part.href && isInstagramReelUrl(part.href)) {
-                          setInstagramLink(part.href);
-                          return;
-                        }
-                        if (part.href) void Linking.openURL(part.href);
-                      }}
-                      accessibilityRole="link"
-                    >
-                      {part.value}
-                    </AppText>
-                  ) : part.type === "mention" ? (
-                    <AppText
-                      key={`${part.value}-${index}`}
-                      variant="reading"
-                      color={linkInk}
-                      style={styles.mention}
-                    >
-                      {part.value}
-                    </AppText>
-                  ) : (
-                    <AppText
-                      key={`text-${index}`}
                       variant="reading"
                       color={ink}
                       style={styles.text}
                     >
-                      {part.value}
+                      {renderLinkedText(legacyQuote.body)}
                     </AppText>
-                  ),
-                )}
-              </AppText>
-              {timePlacement === "row" || timePlacement === "float" ? meta : null}
-            </View>
+                  </View>
+                ) : null}
+              </View>
+            ) : (
+              <View
+                style={[
+                  styles.textBlock,
+                  reservedMeta > 0 ? { paddingRight: reservedMeta } : null,
+                ]}
+              >
+                <AppText
+                  variant="reading"
+                  color={ink}
+                  style={styles.text}
+                  onTextLayout={measureText}
+                  onLayout={measureTextBox}
+                >
+                  {renderLinkedText(message.text)}
+                </AppText>
+                {timePlacement === "row" || timePlacement === "float" ? meta : null}
+              </View>
+            )
           ) : null}
 
           {linkPreviewUrl ? (
@@ -3041,11 +3139,11 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   replyQuote: {
-    borderLeftWidth: 2,
-    borderLeftColor: colors.accent,
+    borderStartWidth: 2,
+    borderStartColor: colors.accent,
     borderRadius: 8,
-    paddingLeft: 8,
-    paddingRight: 8,
+    paddingStart: 8,
+    paddingEnd: 8,
     paddingVertical: 4,
     gap: 1,
     marginBottom: 2,
@@ -3063,7 +3161,22 @@ const styles = StyleSheet.create({
   replyQuoteOut: { backgroundColor: bubbleTokens.outgoingQuoteColor },
   replyQuotePressed: { opacity: 0.6 },
   replyQuoteLoading: { opacity: 0.65 },
+  replyAuthorRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    minWidth: 0,
+  },
   replyAuthor: { fontFamily: fonts.uiSemibold },
+  replyAuthorText: { flexShrink: 1 },
+  legacyQuoteWrap: { flexShrink: 1, gap: 2, maxWidth: "100%" },
+  legacyQuoteBlock: {
+    borderStartWidth: 2,
+    borderStartColor: colors.accent,
+    paddingStart: 8,
+    paddingVertical: 2,
+  },
+  legacyQuoteText: { lineHeight: frame.lineHeight },
   deleted: { gap: 6, paddingVertical: 2 },
   reactionBand: {
     overflow: "visible",

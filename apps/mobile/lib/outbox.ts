@@ -1187,7 +1187,11 @@ export function outboxSendBody(entry: OutboxEntry): BetaMessageCreate {
   const mediaIds = entry.media
     .map((item) => item.uploaded_media_id ?? item.media_ref?.id)
     .filter((id): id is string => typeof id === "string" && id.length > 0);
-  const { client_id: _ignored, ...rest } = entry.body;
+  const {
+    client_id: _ignored,
+    private_reply_snapshot: _localSnapshot,
+    ...rest
+  } = entry.body;
   const body: Record<string, unknown> = {
     ...rest,
     client_id: entry.client_id,

@@ -92,6 +92,13 @@ import {
 import { tapLight, warn } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
+import {
+  privateReplyBannerSnippet,
+  privateReplyBannerTitle,
+  privateReplyFallbackBodyText,
+  privateReplySendFields,
+  privateReplySnapshotForTarget,
+} from "@/lib/private-reply";
 import { offlineCopy, isNetworkFailure, isOfflineNotice } from "@/lib/offline";
 import {
   RECORDING_BARS,
@@ -1578,6 +1585,15 @@ export const Composer = memo(function Composer({
     const trimmed = sendText(rawText);
     const mentioned = activeMentions(rawText);
     const ready = stagedReadyNow();
+    const privateSnapshot = privateReplySnapshotForTarget(replyTo);
+    const privateFields = privateReplySendFields(privateSnapshot);
+    // A private reply without a source id degrades to the clean text quote
+    // instead of silently posting an empty quote or normal `reply_to`.
+    const privateFallbackText =
+      privateSnapshot && !privateFields
+        ? privateReplyFallbackBodyText(privateSnapshot, trimmed)
+        : null;
+    const bodyText = privateFallbackText ?? trimmed;
     // The checkbox applies only to the first staged item, and only to kinds
     // WhatsApp can actually send as view-once (photo, video or audio).
     const firstKind = ready[0]?.kind;
@@ -1585,21 +1601,26 @@ export const Composer = memo(function Composer({
       viewOnce &&
       viewOnceAllowed &&
       (firstKind === "image" || firstKind === "video" || firstKind === "audio");
+    const replyFields = privateFields
+      ? privateFields
+      : replyTo && !privateSnapshot
+        ? { reply_to: replyTo.id }
+        : {};
     const base = {
-      ...(replyTo ? { reply_to: replyTo.id } : {}),
+      ...replyFields,
       ...(markViewOnce ? { view_once: true } : {}),
       ...(mentioned.length > 0 ? { mentions: mentioned } : {}),
     };
     if (ready.length === 0) {
       return [
         {
-          ...(trimmed ? { text: trimmed } : {}),
+          ...(bodyText ? { text: bodyText } : {}),
           ...base,
         } as BetaMessageCreate,
       ];
     }
     return ready.map((item, index) => ({
-      ...(index === 0 && trimmed ? { text: trimmed } : {}),
+      ...(index === 0 && bodyText ? { text: bodyText } : {}),
       ...(item.media ? { media_ids: [item.media.id] } : {}),
       ...(index === 0 ? base : {}),
     } as BetaMessageCreate));
@@ -1855,17 +1876,43 @@ export const Composer = memo(function Composer({
         >
           <View style={styles.context}>
             <View style={styles.contextBody}>
-              <AppText variant="micro" color={colors.ink} style={styles.contextTitle}>
-                {t("composer.replyTo", {
-                  target:
-                    replyTo.direction === "outgoing"
-                      ? t("composer.yourMessage")
-                      : chatTitle,
-                })}
-              </AppText>
-              <AppText variant="micro" numberOfLines={1}>
-                {messageSnippet(replyTo)}
-              </AppText>
+              {privateReplySnapshotForTarget(replyTo) ? (
+                <>
+                  <AppText
+                    variant="micro"
+                    color={colors.ink}
+                    style={styles.contextTitle}
+                    numberOfLines={1}
+                  >
+                    {privateReplyBannerTitle(
+                      privateReplySnapshotForTarget(replyTo)!,
+                    )}
+                  </AppText>
+                  <AppText variant="micro" numberOfLines={1}>
+                    {privateReplyBannerSnippet(
+                      privateReplySnapshotForTarget(replyTo)!,
+                    )}
+                  </AppText>
+                </>
+              ) : (
+                <>
+                  <AppText
+                    variant="micro"
+                    color={colors.ink}
+                    style={styles.contextTitle}
+                  >
+                    {t("composer.replyTo", {
+                      target:
+                        replyTo.direction === "outgoing"
+                          ? t("composer.yourMessage")
+                          : chatTitle,
+                    })}
+                  </AppText>
+                  <AppText variant="micro" numberOfLines={1}>
+                    {messageSnippet(replyTo)}
+                  </AppText>
+                </>
+              )}
             </View>
             <IconButton
               icon="close"
@@ -2562,15 +2609,15 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    paddingLeft: 20,
-    paddingRight: 8,
+    paddingStart: 20,
+    paddingEnd: 8,
     paddingTop: 8,
   },
   contextBody: {
     flex: 1,
-    borderLeftWidth: 2,
-    borderLeftColor: colors.signal,
-    paddingLeft: 8,
+    borderStartWidth: 2,
+    borderStartColor: colors.signal,
+    paddingStart: 8,
     gap: 1,
   },
   contextTitle: { fontFamily: fonts.uiMedium },

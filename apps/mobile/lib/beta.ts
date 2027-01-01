@@ -12,7 +12,7 @@ import type { Chat, ChatParticipant, Message, Reaction } from "@ppipac/contracts
 import { normalizeCaptchaChallenge } from "./captcha";
 import { translateCurrent, type TranslationKey } from "./i18n/locales";
 import { trimRawMetadata } from "./raw-metadata";
-import { normalizeReplyPreview, replyPreviewFromQuotedSnapshot } from "./reply-quote";
+import { replyPreviewForMessage } from "./reply-quote";
 import {
   normalizeWaveformPeaks,
   waveformPeaksToBars,
@@ -1263,11 +1263,13 @@ export function normalizeMessage(input: unknown): BetaMessage | null {
     ...message,
     ...(media !== undefined ? { media } : {}),
     raw_metadata,
-    // Prefer the server-hydrated preview; older servers/cached rows may only
+    // Prefer the server-hydrated preview; cross-chat private replies fall
+    // back to their source snapshot, and older servers/cached rows may only
     // carry the bridge's quoted_snapshot in raw_metadata.
-    reply:
-      normalizeReplyPreview(record.reply) ??
-      replyPreviewFromQuotedSnapshot(raw_metadata),
+    reply: replyPreviewForMessage({
+      ...record,
+      raw_metadata: raw_metadata ?? null,
+    }),
     poll: record.poll ? normalizePoll(record.poll) : null,
     thread_id: stringOrNull(record.thread_id),
     source: record.source ? normalizeSource(record.source) : undefined,

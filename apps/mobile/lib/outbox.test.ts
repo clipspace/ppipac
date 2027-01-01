@@ -252,6 +252,35 @@ describe("enqueue and ordering", () => {
     expect(sent.reply_to).toBe("m0");
   });
 
+  it("strips the local private-reply snapshot but keeps the native source id", () => {
+    const privateEntry = entry("private", {
+      body: {
+        client_id: "client-private",
+        text: "hello",
+        private_reply_message_id: "group-msg-1",
+        private_reply_snapshot: {
+          private_reply: true,
+          source_chat_id: "group-1",
+          source_chat_title: "Friends",
+          source_sender_name: "Ada",
+          source_sender_id: "u2",
+          source_message_id: "group-msg-1",
+          source_remote_id: null,
+          source_kind: "text",
+          source_text_snapshot: "hello",
+          source_media_kind: null,
+          source_view_once: false,
+          source_deleted: false,
+        },
+      },
+    });
+    const sent = outboxSendBody(privateEntry);
+    expect(sent.private_reply_message_id).toBe("group-msg-1");
+    expect(sent).not.toHaveProperty("private_reply_snapshot");
+    expect(sent.text).toBe("hello");
+    expect(sent.client_id).toBe("client-private");
+  });
+
   it("dedupes by client_id without adding a second entry", () => {
     const first = enqueueOutboxEntry(
       [],

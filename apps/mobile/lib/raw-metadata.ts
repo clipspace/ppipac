@@ -44,6 +44,20 @@ export const RAW_METADATA_KEYS = [
   // target row was never stored or the server predates hydrated previews
   "quoted_snapshot",
   "reply_to_remote_id",
+  // native private replies (lib/reply-quote.ts, lib/private-reply.ts): the
+  // server stores the cross-chat source snapshot with the outgoing message
+  "private_reply",
+  "source_chat_id",
+  "source_chat_title",
+  "source_sender_name",
+  "source_sender_id",
+  "source_message_id",
+  "source_remote_id",
+  "source_kind",
+  "source_text_snapshot",
+  "source_media_kind",
+  "source_view_once",
+  "source_deleted",
   // system/activity rows (lib/system-message.ts), including bridge-meta's
   // activity_actor_ids / activity_target_ids used to resolve participant names
   "activity_type",

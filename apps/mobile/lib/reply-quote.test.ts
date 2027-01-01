@@ -228,6 +228,190 @@ describe("quoted snapshot fallback", () => {
   });
 });
 
+describe("native private reply source previews", () => {
+  const sourceSnapshot = {
+    private_reply: true,
+    source_chat_id: "group-1",
+    source_chat_title: "Friends",
+    source_sender_name: "Ada",
+    source_sender_id: "u2",
+    source_message_id: "src-1",
+    source_remote_id: "wa-1",
+    source_kind: "text",
+    source_text_snapshot: "hello there",
+    source_media_kind: null,
+    source_view_once: false,
+    source_deleted: false,
+  };
+
+  it("parses raw_metadata private-reply fields into a hydrated preview", () => {
+    const normalized = normalizeMessage({
+      id: "dm-1",
+      chat_id: "dm-chat",
+      direction: "outgoing",
+      kind: "text",
+      text: "my reply",
+      reply_to: "src-1",
+      reply: null,
+      raw_metadata: sourceSnapshot,
+    });
+    expect(normalized?.reply).toMatchObject({
+      private_reply: true,
+      source_chat_id: "group-1",
+      source_chat_title: "Friends",
+      source_sender_name: "Ada",
+      source_message_id: "src-1",
+      source_kind: "text",
+      text: "hello there",
+    });
+
+    const view = resolveReplyQuote({
+      message: normalized!,
+      senderContext: baseInput.senderContext,
+      selfIds: baseInput.selfIds,
+      userId: baseInput.userId,
+    });
+    expect(view).toMatchObject({
+      author: "Ada · Friends",
+      snippet: "hello there",
+      state: "ready",
+      privateReply: true,
+      sourceChatId: "group-1",
+      sourceChatTitle: "Friends",
+      sourceSenderName: "Ada",
+      sourceMessageId: "src-1",
+    });
+  });
+
+  it("accepts the snapshot nested under private_reply and merges hydrated replies", () => {
+    const nested = normalizeMessage({
+      id: "dm-2",
+      chat_id: "dm-chat",
+      reply_to: "src-1",
+      reply: {
+        id: "src-1",
+        sender_name: "Ada preview",
+        text: "hydrated text",
+        deleted: false,
+      },
+      raw_metadata: {
+        private_reply: {
+          source_chat_id: "group-1",
+          source_chat_title: "Friends",
+          source_sender_name: "Ada",
+          source_message_id: "src-1",
+          source_kind: "text",
+        },
+      },
+    });
+    expect(nested?.reply).toMatchObject({
+      private_reply: true,
+      sender_name: "Ada preview",
+      text: "hydrated text",
+      source_chat_title: "Friends",
+    });
+    const view = resolveReplyQuote({
+      message: nested!,
+      senderContext: baseInput.senderContext,
+    });
+    expect(view?.author).toBe("Ada · Friends");
+    expect(view?.snippet).toBe("hydrated text");
+  });
+
+  it("renders media-only, voice and view-once placeholders safely", () => {
+    const photo = resolveReplyQuote({
+      message: message("dm-photo", {
+        reply_to: "src-photo",
+        raw_metadata: {
+          ...sourceSnapshot,
+          source_message_id: "src-photo",
+          source_kind: "image",
+          source_media_kind: "image",
+          source_text_snapshot: null,
+        },
+      }),
+      senderContext: baseInput.senderContext,
+    });
+    expect(photo?.snippet).toBe("Photo");
+    expect(photo?.privateReply).toBe(true);
+
+    const voice = resolveReplyQuote({
+      message: message("dm-voice", {
+        reply_to: "src-voice",
+        raw_metadata: {
+          ...sourceSnapshot,
+          source_message_id: "src-voice",
+          source_kind: "voice",
+          source_media_kind: "audio",
+          source_text_snapshot: null,
+        },
+      }),
+      senderContext: baseInput.senderContext,
+    });
+    expect(voice?.snippet).toBe("Voice note");
+
+    const viewOnce = resolveReplyQuote({
+      message: message("dm-view-once", {
+        reply_to: "src-view-once",
+        raw_metadata: {
+          ...sourceSnapshot,
+          source_message_id: "src-view-once",
+          source_kind: "video",
+          source_media_kind: "video",
+          source_text_snapshot: "secret caption",
+          source_view_once: true,
+        },
+      }),
+      senderContext: baseInput.senderContext,
+    });
+    expect(viewOnce?.snippet).toBe("View-once video");
+    expect(viewOnce?.snippet).not.toContain("secret");
+    expect(viewOnce?.sourceViewOnce).toBe(true);
+  });
+
+  it("redacts deleted source snapshots while keeping source context", () => {
+    const deleted = normalizeMessage({
+      id: "dm-deleted",
+      chat_id: "dm-chat",
+      reply_to: "src-gone",
+      raw_metadata: {
+        ...sourceSnapshot,
+        source_message_id: "src-gone",
+        source_text_snapshot: "gone secret",
+        source_deleted: true,
+      },
+    });
+    expect(deleted?.reply).toMatchObject({
+      deleted: true,
+      private_reply: true,
+      source_message_id: "src-gone",
+      source_deleted: true,
+    });
+    expect(deleted?.reply?.text).toBeUndefined();
+    const view = resolveReplyQuote({
+      message: deleted!,
+      senderContext: baseInput.senderContext,
+    });
+    expect(view?.snippet).toBe("Deleted message");
+    expect(view?.snippet).not.toContain("gone secret");
+    expect(view?.author).toBe("Ada · Friends");
+  });
+
+  it("does not request a local DM context lookup for cross-chat quotes", () => {
+    const loaded = new Map<string, BetaMessage>();
+    const missing = collectMissingReplyTargets(
+      [
+        message("dm-local", {
+          reply_to: "src-group-only",
+          raw_metadata: { ...sourceSnapshot, source_message_id: "src-group-only" },
+        }),
+      ],
+      loaded,
+    );
+    expect(missing).toEqual([]);
+  });
+});
+
 describe("collectMissingReplyTargets", () => {
   it("collects deduplicated targets without a preview, snapshot or loaded row", () => {
     const loaded = new Map<string, BetaMessage>([

@@ -240,14 +240,25 @@ import {
 } from "@/lib/mentions";
 import { senderKey, senderLabel } from "@/lib/sender-label";
 import { formatDueTime } from "@/lib/scheduling";
-import { readDraft, saveDraft, useDraft } from "@/lib/local-prefs";
+import { useDraft } from "@/lib/local-prefs";
 import { shownName } from "@/lib/profile-name";
 import { useI18n } from "@/lib/i18n";
 import {
-  prependPrivateReplyQuote,
+  createPrivateReplySnapshot,
+  planPrivateReplyJump,
   privateReplyErrorKey,
-  quoteForPrivateReply,
+  privateReplyFallbackBodyText,
+  privateReplyPreviewFromSnapshot,
+  privateReplyRawMetadata,
+  privateReplySnapshotForTarget,
+  privateReplySnapshotFromMessage,
+  privateReplyTargetMessage,
+  stashPendingPrivateReply,
+  subscribePendingPrivateReply,
+  takePendingPrivateReply,
+  type PrivateReplyJumpTarget,
 } from "@/lib/private-reply";
+// `privateReplySnapshotForTarget` is also used for optimistic/retry bodies.
 import { usePreferences } from "@/lib/use-preferences";
 import { openWhatsAppCall, whatsappCallPhone } from "@/lib/whatsapp-call";
 import {
@@ -275,6 +286,9 @@ function optimisticMessage(
 ): BetaMessage {
   const timestamp = new Date().toISOString();
   const effectiveClientId = body.client_id ?? clientId;
+  const privateSnapshot = privateReplySnapshotForTarget({
+    pending_private_reply: body.private_reply_snapshot ?? null,
+  });
   return {
     id: `local:${Date.now()}:${Math.round(Math.random() * 1_000_000)}`,
     chat_id: chatId,
@@ -299,10 +313,19 @@ function optimisticMessage(
     deleted_reason: null,
     view_once: Boolean(body.view_once),
     viewed_at: null,
-    reply_to: body.reply_to ?? null,
+    reply_to:
+      privateSnapshot?.source_message_id ?? body.reply_to ?? null,
+    ...(privateSnapshot
+      ? {
+          reply: privateReplyPreviewFromSnapshot(privateSnapshot),
+          pending_private_reply: privateSnapshot,
+        }
+      : {}),
     reactions: [],
     status: "pending",
-    raw_metadata: null,
+    raw_metadata: privateSnapshot
+      ? privateReplyRawMetadata(privateSnapshot)
+      : null,
     poll: null,
     thread_id: body.thread_id ?? null,
     source: chat?.source,
@@ -568,6 +591,22 @@ export default function ConversationScreen() {
 
   const [replyTo, setReplyTo] = useState<BetaMessage | null>(null);
   const [editing, setEditing] = useState<BetaMessage | null>(null);
+  /**
+   * Consume a private-reply seed stashed by the group action. Works both when
+   * this screen mounts fresh and when the existing DM screen is reused.
+   */
+  useEffect(() => {
+    if (!chatId) return;
+    const applyPending = (targetChatId: string) => {
+      if (targetChatId !== chatId) return;
+      const snapshot = takePendingPrivateReply(chatId);
+      if (!snapshot) return;
+      setEditing(null);
+      setReplyTo(privateReplyTargetMessage(snapshot));
+    };
+    applyPending(chatId);
+    return subscribePendingPrivateReply(applyPending);
+  }, [chatId]);
   const [actionMessage, setActionMessage] = useState<BetaMessage | null>(null);
   /** The group sender whose profile sheet is open, if any. */
   const [profileSender, setProfileSender] = useState<BetaMessage | null>(null);
@@ -1745,9 +1784,10 @@ export default function ConversationScreen() {
   );
 
   /**
-   * Open or reuse a 1:1 chat with the sender of a group message. Cross-chat
-   * reply quoting is rejected by the server, so context goes into the draft as
-   * a plain-text quote instead of a fake reply target.
+   * Open or reuse a 1:1 chat with the sender of a group message. The source
+   * message becomes a native cross-chat quoted reply: the DM composer gets a
+   * snapshot banner and the send carries `private_reply_message_id`, so the
+   * server stores a real quoted reply instead of a plain-text `>` prefix.
    */
   const replyPrivately = useCallback(
     async (message: BetaMessage) => {
@@ -1770,23 +1810,18 @@ export default function ConversationScreen() {
           return;
         }
         await queryClient.invalidateQueries({ queryKey: queryKeys.chats });
-        const quote = quoteForPrivateReply({
-          text: message.text,
+        const snapshot = createPrivateReplySnapshot(message, {
+          chatId,
+          chatTitle,
           senderName: senderLabel(message, {
             chatTitle,
             direct: false,
             names: participantNames,
             phones: participantPhoneLabels,
           }),
-          viewOnce: message.view_once,
-          deleted: message.deleted,
         });
-        if (quote) {
-          const existing = await readDraft(opened.id);
-          const next = prependPrivateReplyQuote(existing, quote);
-          if (next !== existing) await saveDraft(opened.id, next);
-        }
         setQuoteNotice(null);
+        stashPendingPrivateReply(opened.id, snapshot);
         openChat(router, opened.id);
       } catch (cause) {
         setQuoteNotice(null);
@@ -1796,6 +1831,7 @@ export default function ConversationScreen() {
       }
     },
     [
+      chatId,
       chatTitle,
       offline,
       participantNames,
@@ -1804,6 +1840,42 @@ export default function ConversationScreen() {
       showQuoteNotice,
       t,
     ],
+  );
+
+  /**
+   * Tapping a private-reply quote card in the DM opens the source group chat
+   * at the original message. If that chat is gone/hidden or not cached and
+   * unreachable, keep the quote card visible and say so instead of a no-op.
+   */
+  const onPrivateQuotePress = useCallback(
+    async (target: PrivateReplyJumpTarget) => {
+      tapLight();
+      setQuoteNotice(null);
+      const plan = planPrivateReplyJump(target, chatId);
+      if (plan.kind === "same_chat") {
+        onQuotePress(plan.messageId);
+        return;
+      }
+      if (plan.kind === "unavailable") {
+        showQuoteNotice(t("chat.privateReplySourceUnavailable"));
+        return;
+      }
+      const cached = rows?.some((entry) => entry.chat.id === plan.chatId);
+      if (!cached) {
+        if (offline) {
+          showQuoteNotice(t("chat.privateReplySourceUnavailable"));
+          return;
+        }
+        try {
+          await api.chat(plan.chatId);
+        } catch {
+          showQuoteNotice(t("chat.privateReplySourceUnavailable"));
+          return;
+        }
+      }
+      openChat(router, plan.chatId, { message: plan.messageId });
+    },
+    [chatId, offline, onQuotePress, router, rows, showQuoteNotice, t],
   );
 
   const threadCounts = useMemo(() => {
@@ -1971,6 +2043,10 @@ export default function ConversationScreen() {
   useEffect(() => {
     return subscribeOutboxResult((event) => {
       if (event.entry.chat_id !== chatId) return;
+      if (event.kind === "downgraded") {
+        showQuoteNotice(t("privateReply.fallbackNotice"));
+        return;
+      }
       if (event.kind === "sent") {
         const saved = event.message;
         const matches = (message: BetaMessage) =>
@@ -2086,7 +2162,7 @@ export default function ConversationScreen() {
         }
       }
     });
-  }, [chatId, rememberChatMessage, refreshNewestPage, t]);
+  }, [chatId, rememberChatMessage, refreshNewestPage, showQuoteNotice, t]);
 
   const outboxMediaFor = useCallback(
     (
@@ -2330,14 +2406,25 @@ export default function ConversationScreen() {
       }
       setError(null);
       setScheduledFor(null);
+      const privateSnapshot = privateReplySnapshotForTarget({
+        pending_private_reply: body.private_reply_snapshot ?? null,
+      });
+      // Scheduled sends do not carry native private-reply fields on this
+      // contract, so preserve the quote as clean fallback text instead of
+      // losing it or sending an empty prefix.
+      const scheduledText = privateSnapshot
+        ? privateReplyFallbackBodyText(privateSnapshot, body.text)
+        : body.text;
       // A photo batch is queued one row per photo, so return the request and
       // let the composer await it in pick order.
       return api
         .scheduleMessage({
           chat_id: chatId,
-          ...(body.text ? { text: body.text } : {}),
+          ...(scheduledText ? { text: scheduledText } : {}),
           ...(body.media_ids ? { media_ids: body.media_ids } : {}),
-          ...(body.reply_to ? { reply_to: body.reply_to } : {}),
+          ...(!privateSnapshot && body.reply_to
+            ? { reply_to: body.reply_to }
+            : {}),
           ...(body.thread_id ? { thread_id: body.thread_id } : {}),
           send_at: at.toISOString(),
           // Scopes the queued row to this compose action.
@@ -2555,10 +2642,26 @@ export default function ConversationScreen() {
               const userId = auth.user?.id;
               if (!userId) throw new Error(t("err.noSessionToken"));
               const clientId = latest.client_id ?? createClientId();
+              const privateSnapshot = privateReplySnapshotFromMessage(latest);
+              const privateReplyFields = privateSnapshot?.source_message_id
+                ? {
+                    private_reply_message_id:
+                      privateSnapshot.source_message_id,
+                    private_reply_snapshot: privateSnapshot,
+                  }
+                : null;
+              const retryText =
+                privateSnapshot && !privateSnapshot.source_message_id
+                  ? privateReplyFallbackBodyText(privateSnapshot, latest.text)
+                  : latest.text;
               const body = {
                 client_id: clientId,
-                ...(latest.text ? { text: latest.text } : {}),
-                ...(latest.reply_to ? { reply_to: latest.reply_to } : {}),
+                ...(retryText ? { text: retryText } : {}),
+                ...(privateReplyFields
+                  ? privateReplyFields
+                  : latest.reply_to
+                    ? { reply_to: latest.reply_to }
+                    : {}),
                 ...(latest.thread_id ? { thread_id: latest.thread_id } : {}),
                 ...(latest.view_once || localMarker.viewOnce
                   ? { view_once: true }
@@ -2694,6 +2797,18 @@ export default function ConversationScreen() {
                       return Boolean(name && latest.text?.includes(`@${name}`));
                     })
                     .map((participant) => participant.id);
+            const privateSnapshot = privateReplySnapshotFromMessage(latest);
+            const privateReplyFields = privateSnapshot?.source_message_id
+              ? {
+                  private_reply_message_id:
+                    privateSnapshot.source_message_id,
+                  private_reply_snapshot: privateSnapshot,
+                }
+              : null;
+            const retryText =
+              privateSnapshot && !privateSnapshot.source_message_id
+                ? privateReplyFallbackBodyText(privateSnapshot, latest.text)
+                : latest.text;
             const body = captionTarget
               ? ({
                   client_id: captionTarget.clientId,
@@ -2711,13 +2826,17 @@ export default function ConversationScreen() {
                 } as BetaMessageCreate)
               : ({
                   client_id: clientId,
-                  ...(latest.text ? { text: latest.text } : {}),
+                  ...(retryText ? { text: retryText } : {}),
                   ...(latest.media
                     ? { media_ids: [latest.media.id] }
                     : latest.pending_media_id
                       ? { media_ids: [latest.pending_media_id] }
                       : {}),
-                  ...(latest.reply_to ? { reply_to: latest.reply_to } : {}),
+                  ...(privateReplyFields
+                    ? privateReplyFields
+                    : latest.reply_to
+                      ? { reply_to: latest.reply_to }
+                      : {}),
                   ...(latest.thread_id
                     ? { thread_id: latest.thread_id }
                     : {}),
@@ -3810,6 +3929,7 @@ export default function ConversationScreen() {
           captionQueued={captionSendState.queued}
           captionRetrying={captionSendState.retrying}
           onQuotePress={onQuotePress}
+          onPrivateQuotePress={onPrivateQuotePress}
           replyMessage={replyTarget}
           replyUnavailable={replyUnavailable}
           capabilities={capabilities}
@@ -3853,6 +3973,7 @@ export default function ConversationScreen() {
       linkPreviewsDisabled,
       markViewed,
       mentionNames,
+      onPrivateQuotePress,
       onQuotePress,
       openReactions,
       openThread,

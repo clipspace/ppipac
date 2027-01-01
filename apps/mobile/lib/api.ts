@@ -1149,10 +1149,13 @@ export const api = {
     chatId: string,
     body: BetaMessageCreate,
   ): Promise<BetaMessage> => {
+    // The snapshot is local UI/outbox metadata; the server derives it from
+    // `private_reply_message_id` and never accepts a client snapshot field.
+    const { private_reply_snapshot: _localSnapshot, ...wireBody } = body;
     const raw = await guarded(() =>
       requireClient().post<Message>(
         `${API}/chats/${encodeURIComponent(chatId)}/messages`,
-        body,
+        wireBody,
       ),
     );
     return normalizeMessage(messageEnvelope(raw)) ?? (raw as BetaMessage);

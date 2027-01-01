@@ -1,8 +1,13 @@
 import type {
   Chat,
   Contact,
+  Direction,
+  MediaKind,
   Message,
   MessageCreate,
+  MessageKind,
+  MessageReplyMedia,
+  MessageReplyPreview,
   User,
   WhatsAppStatus,
 } from "@ppipac/contracts";
@@ -254,11 +259,48 @@ export interface MessageTranscription {
 }
 
 /**
+ * Source snapshot stored with a native private reply (a reply sent from a
+ * group into the matching 1:1 chat). Mirrors the server's `raw_metadata`
+ * fields so offline/optimistic rows render and retry without the source page.
+ */
+export interface PrivateReplySnapshot {
+  private_reply: true;
+  source_chat_id: string | null;
+  source_chat_title: string | null;
+  source_sender_name: string | null;
+  source_sender_id: string | null;
+  source_message_id: string | null;
+  source_remote_id: string | null;
+  source_kind: MessageKind | null;
+  source_text_snapshot: string | null;
+  source_media_kind: MediaKind | null;
+  source_view_once: boolean;
+  source_deleted: boolean;
+}
+
+/** Hydrated reply preview with optional cross-chat private-reply metadata. */
+export interface BetaReplyPreview extends MessageReplyPreview {
+  private_reply?: boolean;
+  source_chat_id?: string | null;
+  source_chat_title?: string | null;
+  source_sender_name?: string | null;
+  source_sender_id?: string | null;
+  source_message_id?: string | null;
+  source_remote_id?: string | null;
+  source_kind?: MessageKind | null;
+  source_text_snapshot?: string | null;
+  source_media_kind?: MediaKind | null;
+  source_view_once?: boolean;
+  source_deleted?: boolean;
+}
+
+/**
  * A message plus polls/threads/source context. All additions are optional.
  * `source` is overridden because the server may label legacy chats `local`.
  */
-export type BetaMessage = Omit<Message, "source"> & {
+export type BetaMessage = Omit<Message, "source" | "reply"> & {
   source?: ChatSource;
+  reply?: BetaReplyPreview | null;
   poll?: Poll | null;
   thread_id?: string | null;
   account_id?: string | null;
@@ -282,11 +324,21 @@ export type BetaMessage = Omit<Message, "source"> & {
   /** Optional network id when a server snapshot exposes it. Used to reconcile
    *  duplicate echoes; older servers omit it and the app never requires it. */
   remote_id?: string | null;
+  /** Local-only synthetic reply target seeded by "Reply privately". */
+  pending_private_reply?: PrivateReplySnapshot | null;
 };
 
 export type BetaMessageCreate = MessageCreate & {
   poll?: PollCreate;
   thread_id?: string | null;
+  /** Source group message id for a native private reply into a 1:1 chat. */
+  private_reply_message_id?: string;
+  /**
+   * Local-only source snapshot persisted with the outbox and rendered on the
+   * optimistic bubble. Stripped before the HTTP request by `api.sendMessage`
+   * and `outboxSendBody`, never stored as a wire field.
+   */
+  private_reply_snapshot?: PrivateReplySnapshot | null;
 };
 
 export type BetaMessagePage = {
