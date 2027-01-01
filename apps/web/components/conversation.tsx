@@ -560,7 +560,7 @@ export function Conversation({
         className="flex h-full min-h-0 flex-1 flex-col bg-paper"
         aria-busy="true"
       >
-        <div className="min-h-[var(--header-height)] shrink-0 border-b border-rule bg-paper-raised pt-safe" />
+        <div className="min-h-[var(--header-height)] max-md:min-h-[calc(52px_+_var(--safe-top))] shrink-0 border-b border-rule bg-paper-raised pt-safe" />
         <div className="flex-1 space-y-3 px-3 py-4">
           <div className="flex items-start gap-2">
             <div className="skeleton h-7 w-7 shrink-0 rounded-full" />
@@ -637,7 +637,7 @@ export function Conversation({
       className="relative flex h-full min-h-0 flex-1 flex-col bg-paper"
       aria-label="Conversation"
     >
-      <header className="flex min-h-[var(--header-height)] shrink-0 items-center gap-2 border-b border-rule bg-paper-raised pl-1 pr-1.5 pt-safe sm:pl-2 sm:pr-2">
+      <header className="msg-header flex min-h-[var(--header-height)] max-md:min-h-[calc(52px_+_var(--safe-top))] shrink-0 items-center gap-2 border-b border-rule bg-paper-raised pl-1 pr-1.5 pt-safe max-md:gap-0.5 sm:pl-2 sm:pr-2">
         <button
           type="button"
           onClick={onBack}
@@ -647,30 +647,67 @@ export function Conversation({
           <ChevronLeftIcon className="h-5 w-5" />
         </button>
 
-        <Avatar
-          name={chat.title}
-          chatId={chat.id}
-          enabled={sourceHasProfilePhotos(source) || Boolean(chat.avatar_url)}
-          size={32}
-          eager
-          viewable
-        />
+        {/* Mobile title/avatar opens details, matching the native header. */}
+        <button
+          type="button"
+          onClick={onToggleDetails}
+          aria-label={t("chat.openDetails", { title: chat.title })}
+          aria-expanded={detailsOpen}
+          className="flex min-h-11 min-w-0 flex-1 items-center gap-[9px] rounded-[12px] py-1.5 pr-1 text-left transition-colors hover:bg-paper-sunk focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal md:hidden"
+        >
+          <Avatar
+            name={chat.title}
+            chatId={chat.id}
+            enabled={sourceHasProfilePhotos(source) || Boolean(chat.avatar_url)}
+            size={32}
+            eager
+          />
+          <span className="min-w-0 flex-1">
+            <span
+              className="block truncate text-[16px] font-semibold leading-[21px] text-ink"
+              title={chat.title}
+            >
+              {chat.title}
+            </span>
+            <span
+              className="flex min-w-0 items-center truncate text-micro leading-[15.4px] text-moss"
+              aria-live="polite"
+            >
+              <SourceBadge source={source} className="mr-1.5 shrink-0" />
+              <span className="truncate">
+                {account ? account.display_name : SOURCE_LABELS[source]}
+                {online ? " · online" : ""}
+              </span>
+            </span>
+          </span>
+        </button>
 
-        <div className="min-w-0 flex-1">
-          <h2
-            className="truncate text-message font-semibold leading-[21px] text-ink"
-            title={chat.title}
-          >
-            {chat.title}
-          </h2>
-          <p
-            className="truncate text-micro leading-[15.4px] text-moss"
-            aria-live="polite"
-          >
-            <SourceBadge source={source} className="mr-1.5 align-middle" />
-            {account ? account.display_name : SOURCE_LABELS[source]}
-            {online ? " · online" : ""}
-          </p>
+        <div className="hidden min-w-0 flex-1 items-center gap-2 md:flex">
+          <Avatar
+            name={chat.title}
+            chatId={chat.id}
+            enabled={sourceHasProfilePhotos(source) || Boolean(chat.avatar_url)}
+            size={32}
+            eager
+            viewable
+          />
+
+          <div className="min-w-0 flex-1">
+            <h2
+              className="truncate text-message font-semibold leading-[21px] text-ink"
+              title={chat.title}
+            >
+              {chat.title}
+            </h2>
+            <p
+              className="truncate text-micro leading-[15.4px] text-moss"
+              aria-live="polite"
+            >
+              <SourceBadge source={source} className="mr-1.5 align-middle" />
+              {account ? account.display_name : SOURCE_LABELS[source]}
+              {online ? " · online" : ""}
+            </p>
+          </div>
         </div>
 
         <button
@@ -689,7 +726,7 @@ export function Conversation({
           aria-expanded={detailsOpen}
           aria-controls={detailsOpen ? "conversation-details" : undefined}
           aria-label="Details"
-          className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-[12px] px-2.5 text-meta font-medium text-moss transition-colors hover:bg-paper-sunk hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+          className="hidden min-h-11 shrink-0 items-center gap-1 rounded-[12px] px-2.5 text-meta font-medium text-moss transition-colors hover:bg-paper-sunk hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal md:inline-flex"
         >
           <span className="hidden sm:inline">Details</span>
           <ChevronRightIcon className="h-[18px] w-[18px]" />
@@ -922,9 +959,9 @@ export function Conversation({
 
               {visibleDays.map((day) => (
                 <div key={day.key}>
-                  <div className="my-1 flex items-center gap-3 px-6 py-2.5">
+                  <div className="day-separator my-1 flex items-center gap-3 px-6 py-2.5">
                     <span className="h-px flex-1 bg-rule" aria-hidden="true" />
-                    <span className="text-micro leading-[15.4px] text-moss">
+                    <span className="day-separator-label text-micro leading-[15.4px] text-moss">
                       {day.label}
                     </span>
                     <span className="h-px flex-1 bg-rule" aria-hidden="true" />
@@ -948,12 +985,12 @@ export function Conversation({
                     return (
                       <div
                         key={group.key}
-                        className={`mt-2.5 flex items-start gap-2 px-3 first:mt-1 ${
+                        className={`msg-row-group mt-2.5 flex items-start gap-2 px-3 first:mt-1 ${
                           outgoing ? "justify-end" : "justify-start"
                         }`}
                       >
                         {!outgoing && isGroupChat ? (
-                          <div className="mt-px w-7 shrink-0">
+                          <div className="msg-avatar-gutter mt-px w-7 shrink-0">
                             {showSenderAvatar ? (
                               <Avatar
                                 name={sender}
@@ -993,7 +1030,7 @@ export function Conversation({
                                   {newDividerBeforeId === message.id ? (
                                     <li
                                       role="separator"
-                                      className="my-2 flex list-none items-center gap-2 px-1"
+                                      className="new-message-divider my-2 flex list-none items-center gap-2 px-1"
                                     >
                                       <span
                                         className="h-px flex-1 bg-rule"
@@ -1088,10 +1125,10 @@ export function Conversation({
                 <div
                   role="status"
                   aria-live="polite"
-                  className="mt-2.5 flex items-start gap-2 px-3"
+                  className="typing-row mt-2.5 flex items-start gap-2 px-3"
                 >
                   {isGroupChat ? (
-                    <div className="mt-px w-7 shrink-0">
+                    <div className="msg-avatar-gutter mt-px w-7 shrink-0">
                       {typingDisplayUsers.length === 1 &&
                       typingDisplayUsers[0]?.name ? (
                         <Avatar
@@ -1114,7 +1151,7 @@ export function Conversation({
                     >
                       {typingCopy}
                     </span>
-                    <div className="inline-flex items-center gap-1 rounded-[16px] border border-rule bg-paper-raised px-3.5 py-2.5">
+                    <div className="typing-bubble inline-flex items-center gap-1 rounded-[16px] border border-rule bg-paper-raised px-3.5 py-2.5">
                       <span className="typing-dot" aria-hidden="true" />
                       <span className="typing-dot" aria-hidden="true" />
                       <span className="typing-dot" aria-hidden="true" />

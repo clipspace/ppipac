@@ -1892,4 +1892,117 @@ html[data-appearance]:not([data-appearance="ppipac"]) .msg-group .reaction-chip 
   select {
     font-size: 1rem;
   }
+
+  /* Native mobile conversation parity: 1px message rows and 10px group
+     starts, instead of the desktop 8px bubble block margins. */
+  html[data-appearance] .msg-group.msg-group {
+    margin-block: 0;
+  }
+
+  .msg-group-row {
+    padding-block: 1px;
+  }
+
+  .msg-row-group {
+    margin-top: 10px;
+  }
+
+  .msg-avatar-gutter {
+    width: 28px;
+    margin-top: 1px;
+  }
+
+  .msg-sender {
+    margin-inline-start: var(--bubble-pad-x, 9px);
+    margin-bottom: 2px;
+  }
+
+  /* Day dividers match the native rules row (24px padding, 14px vertical). */
+  .day-separator {
+    margin-block: 0;
+    padding: 14px 24px;
+    gap: 12px;
+  }
+
+  .day-separator-label {
+    font-weight: 600;
+  }
+
+  .new-message-divider {
+    margin-block: 8px;
+    padding-inline: 0;
+  }
+
+  .msg-system-row {
+    padding: 10px 24px;
+    gap: 10px;
+  }
+
+  .msg-quote:not(.msg-blockquote) {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  /* Native typing bubble: compact 56×36, 9/6 padding, no border, aligned
+     with the avatar gutter and the incoming bubble surface. */
+  .typing-row {
+    margin-top: 2px;
+    padding-block: 2px;
+  }
+
+  .typing-bubble {
+    min-width: 56px;
+    min-height: 36px;
+    justify-content: center;
+    gap: 3px;
+    padding: 6px 9px;
+    border: 0;
+    border-radius: var(--bubble-radius, 16px);
+    background: var(--color-bubble-in);
+    color: var(--color-bubble-in-ink);
+  }
+
+  .typing-bubble .typing-dot {
+    width: 4px;
+    height: 4px;
+    background: currentColor;
+  }
+
+  /* Native long-press only: keep the hover pill off mobile until opened
+     (long-press, context menu or keyboard focus), then show the same
+     actions in a bottom sheet reachable one-handed. */
+  .msg-foot {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .msg-foot.is-open,
+  .msg-foot:focus-within {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .msg-foot.is-open {
+    z-index: 50;
+  }
+
+  .msg-action-menu {
+    position: fixed;
+    top: auto;
+    right: 0.5rem;
+    bottom: calc(0.5rem + var(--safe-bottom));
+    left: 0.5rem;
+    z-index: 60;
+    width: auto;
+    max-height: min(70dvh, 28rem);
+    margin: 0;
+    padding: 0.25rem;
+    overflow-y: auto;
+    border-radius: var(--radius-sheet);
+  }
+
+  .msg-action-menu .msg-menu-item {
+    min-height: 44px;
+  }
 }

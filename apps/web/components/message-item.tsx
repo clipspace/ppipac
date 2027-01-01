@@ -1,6 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import type { Chat, Message } from "@ppipac/contracts";
 
 import { LinkPreviewCard } from "@/components/link-preview-card";
@@ -193,7 +199,7 @@ function SystemActivityGlyph({ icon }: { icon: SystemNoticeIcon }) {
 }
 
 const MENU_ITEM_CLASS =
-  "flex min-h-11 w-full items-center gap-2.5 px-3 text-left text-meta leading-[18px] text-ink transition-colors hover:bg-paper-sunk focus-visible:bg-paper-sunk focus-visible:outline-none disabled:opacity-50";
+  "msg-menu-item flex min-h-11 w-full items-center gap-2.5 px-3 text-left text-meta leading-[18px] text-ink transition-colors hover:bg-paper-sunk focus-visible:bg-paper-sunk focus-visible:outline-none disabled:opacity-50";
 
 function messageActionErrorKey(
   cause: unknown,
@@ -277,10 +283,63 @@ export function MessageItem({
   const [revealing, setRevealing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const longPressFiredRef = useRef(false);
+
+  function cancelLongPress() {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  }
+
+  function beginLongPress(event: ReactPointerEvent<HTMLLIElement>) {
+    if (event.pointerType === "mouse" || !event.isPrimary) return;
+    const target = event.target as HTMLElement | null;
+    if (
+      target?.closest(
+        "a, input, textarea, select, [role='menu'], [role='dialog'], .msg-foot",
+      )
+    ) {
+      return;
+    }
+    cancelLongPress();
+    longPressFiredRef.current = false;
+    longPressOriginRef.current = { x: event.clientX, y: event.clientY };
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTimerRef.current = null;
+      longPressOriginRef.current = null;
+      longPressFiredRef.current = true;
+      setMenuOpen(true);
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+        navigator.vibrate(10);
+      }
+    }, 450);
+  }
+
+  function moveLongPress(event: ReactPointerEvent<HTMLLIElement>) {
+    const origin = longPressOriginRef.current;
+    if (!origin) return;
+    if (Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > 10) {
+      cancelLongPress();
+    }
+  }
 
   useEffect(() => {
     if (!menuOpen) setPinOpen(false);
   }, [menuOpen]);
+
+  useEffect(
+    () => () => {
+      if (longPressTimerRef.current !== null) {
+        window.clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -309,7 +368,7 @@ export function MessageItem({
         data-message-id={message.id}
         role="status"
         aria-label={`${t("message.systemNotice")}: ${notice.text}`}
-        className="my-0 flex min-w-0 items-center gap-2.5 px-6 py-2.5 text-center text-micro leading-[15.4px] text-moss"
+        className="msg-system-row my-0 flex min-w-0 items-center gap-2.5 px-6 py-2.5 text-center text-micro leading-[15.4px] text-moss"
       >
         <span className="h-px flex-1 bg-rule" aria-hidden="true" />
         <span
@@ -933,7 +992,23 @@ export function MessageItem({
     <li
       id={`message-${message.id}`}
       data-message-id={message.id}
-      className={`group/message relative w-full scroll-mt-24 py-[1px] ${
+      onContextMenu={(event) => {
+        event.preventDefault();
+        cancelLongPress();
+        setMenuOpen(true);
+      }}
+      onClickCapture={(event) => {
+        if (!longPressFiredRef.current) return;
+        longPressFiredRef.current = false;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+      onPointerDown={beginLongPress}
+      onPointerMove={moveLongPress}
+      onPointerUp={cancelLongPress}
+      onPointerCancel={cancelLongPress}
+      onPointerLeave={cancelLongPress}
+      className={`msg-group-row group/message relative w-full scroll-mt-24 py-[1px] ${
         highlighted
           ? "rounded-[var(--bubble-radius)] bg-signal/10 px-1 ring-1 ring-signal/40 transition-colors"
           : ""
@@ -1144,8 +1219,10 @@ export function MessageItem({
       ) : null}
 
       <div
-        className={`msg-foot absolute right-1 top-0 z-20 flex items-center justify-end gap-0.5 text-moss transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover/message:pointer-events-auto group-hover/message:opacity-100 max-md:pointer-events-auto max-md:opacity-100 ${
-          menuOpen ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0"
+        className={`msg-foot absolute right-1 top-0 z-20 flex items-center justify-end gap-0.5 text-moss transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover/message:pointer-events-auto group-hover/message:opacity-100 ${
+          menuOpen
+            ? "is-open pointer-events-auto opacity-100"
+            : "pointer-events-none opacity-0"
         }`}
       >
         <div className="ml-auto flex items-center gap-0.5 rounded-full border border-rule/60 bg-paper/90 px-0.5 shadow-[var(--shadow-card)] backdrop-blur-sm">
@@ -1157,7 +1234,9 @@ export function MessageItem({
             <button
               type="button"
               onClick={() => setMenuOpen((value) => !value)}
-              className="grid h-8 w-8 place-items-center rounded-[12px] text-moss opacity-0 transition-[opacity,background-color,color] hover:bg-paper-sunk hover:text-ink focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal group-hover/message:opacity-100 max-md:h-11 max-md:w-11 max-md:opacity-100"
+              className={`grid h-8 w-8 place-items-center rounded-[12px] text-moss transition-[opacity,background-color,color] hover:bg-paper-sunk hover:text-ink focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal group-hover/message:opacity-100 max-md:h-11 max-md:w-11 ${
+                menuOpen ? "opacity-100" : "opacity-0"
+              }`}
               aria-label="Message actions"
               aria-expanded={menuOpen}
               aria-haspopup="menu"
@@ -1168,7 +1247,7 @@ export function MessageItem({
             {menuOpen ? (
               <div
                 role="menu"
-                className="absolute right-0 top-full z-30 mt-1 w-52 overflow-hidden rounded-[12px] border border-edge bg-paper-raised py-1 shadow-[var(--shadow-card)]"
+                className="msg-action-menu absolute right-0 top-full z-30 mt-1 w-52 overflow-hidden rounded-[12px] border border-edge bg-paper-raised py-1 shadow-[var(--shadow-card)]"
               >
                 {canReply ? (
                   <button

@@ -397,6 +397,7 @@ export function Composer({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
   const stickerInputRef = useRef<HTMLInputElement>(null);
   const attachButtonRef = useRef<HTMLButtonElement>(null);
   const attachMenuRef = useRef<HTMLDivElement>(null);
@@ -1256,7 +1257,7 @@ export function Composer({
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        className="relative z-20 max-md:sticky max-md:bottom-0 shrink-0 bg-paper pt-1"
+        className="relative z-20 max-md:sticky max-md:bottom-0 shrink-0 bg-paper pt-1 max-md:pt-0"
       >
         {threadId ? (
           <div className="mx-auto mb-1 w-full max-w-3xl px-2">
@@ -1513,7 +1514,7 @@ export function Composer({
           </div>
         ) : null}
 
-        <div className="mx-auto flex w-full max-w-3xl items-end gap-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] pt-1 sm:gap-2">
+        <div className="mx-auto flex w-full max-w-3xl items-end gap-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] pt-1 max-md:pt-1.5">
           {voice ? (
             <div
               role="group"
@@ -1655,8 +1656,8 @@ export function Composer({
           ) : (
             <>
               <div
-                className={`flex min-w-0 flex-1 items-end rounded-[var(--radius-composer)] border bg-paper-raised transition-colors focus-within:border-signal focus-within:ring-2 focus-within:ring-signal focus-within:ring-offset-2 focus-within:ring-offset-paper ${
-                  dragActive ? "border-signal" : "border-rule"
+                className={`flex min-w-0 flex-1 items-end rounded-[var(--radius-composer)] bg-paper-raised transition-colors md:border md:focus-within:border-signal md:focus-within:ring-2 md:focus-within:ring-signal md:focus-within:ring-offset-2 md:focus-within:ring-offset-paper ${
+                  dragActive ? "max-md:bg-paper-sunk md:border-signal" : "md:border-rule"
                 }`}
               >
             <textarea
@@ -1690,7 +1691,7 @@ export function Composer({
               }
               maxLength={65536}
               disabled={pending}
-              className="block min-h-11 min-w-[4rem] max-h-[7.5rem] flex-1 resize-none border-0 bg-transparent py-[11px] pl-3 pr-1 text-message leading-[22px] text-ink placeholder:text-moss focus-visible:outline-none disabled:opacity-60"
+              className="block min-h-11 min-w-[4rem] max-h-[7.5rem] flex-1 resize-none border-0 bg-transparent py-[11px] pl-3 pr-1 text-message leading-[22px] text-ink placeholder:text-moss focus-visible:outline-none disabled:opacity-60 max-md:order-1 max-md:pr-0 max-md:text-[16px]"
             />
             <button
               ref={emojiButtonRef}
@@ -1703,20 +1704,31 @@ export function Composer({
               title="Emoji"
               aria-expanded={emojiOpen}
               aria-haspopup="dialog"
-              className={`${GHOST_ICON_BUTTON} ${hasComposerMenu ? "hidden sm:grid" : ""}`}
+              className={`${GHOST_ICON_BUTTON} max-md:order-2 ${hasComposerMenu ? "hidden md:grid" : ""}`}
             >
               <SmileIcon className="h-5 w-5" />
             </button>
             {canAttachMedia ? (
-              <button
-                type="button"
-                onClick={() => mediaInputRef.current?.click()}
-                aria-label="Photo and video"
-                title="Photo and video"
-                className={`${GHOST_ICON_BUTTON} hidden sm:grid`}
-              >
-                <ImageIcon className="h-5 w-5" />
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => mediaInputRef.current?.click()}
+                  aria-label="Photo and video"
+                  title="Photo and video"
+                  className={`${GHOST_ICON_BUTTON} hidden md:grid`}
+                >
+                  <ImageIcon className="h-5 w-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => cameraInputRef.current?.click()}
+                  aria-label={t("composer.camera")}
+                  title={t("composer.camera")}
+                  className={`${GHOST_ICON_BUTTON} max-md:order-3 md:hidden`}
+                >
+                  <ImageIcon className="h-5 w-5" />
+                </button>
+              </>
             ) : null}
             {hasComposerMenu ? (
               <button
@@ -1730,7 +1742,7 @@ export function Composer({
                 title={canAttach ? t("composer.attach") : "More composer actions"}
                 aria-expanded={attachMenuOpen}
                 aria-haspopup="dialog"
-                className={GHOST_ICON_BUTTON}
+                className={`${GHOST_ICON_BUTTON} max-md:order-2`}
               >
                 {canAttach ? (
                   <PaperclipIcon className="h-5 w-5" />
@@ -1754,7 +1766,11 @@ export function Composer({
           ) : null}
 
           {onSchedule && !editing ? (
-            <div className="relative shrink-0 [&>div]:top-auto [&>div]:bottom-full [&>div]:mt-0 [&>div]:mb-1">
+            <div
+              className={`relative shrink-0 [&>div]:top-auto [&>div]:bottom-full [&>div]:mt-0 [&>div]:mb-1 ${
+                scheduleOpen ? "block" : "hidden md:block"
+              }`}
+            >
               <button
                 type="button"
                 disabled={!canSend}
@@ -1766,7 +1782,7 @@ export function Composer({
                 aria-label={t("composer.sendLater")}
                 aria-expanded={scheduleOpen}
                 aria-haspopup="dialog"
-                className={GHOST_ICON_BUTTON}
+                className={`${GHOST_ICON_BUTTON} max-md:hidden`}
               >
                 <ClockIcon className="h-5 w-5" />
               </button>
@@ -1801,7 +1817,7 @@ export function Composer({
               className={`grid h-11 w-11 shrink-0 place-items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper active:scale-[0.97] disabled:cursor-not-allowed disabled:active:scale-100 ${
                 canSend
                   ? "bg-signal text-accent-ink hover:bg-accent-hover"
-                  : "border border-rule bg-paper-raised text-moss opacity-60"
+                  : "bg-paper-raised text-moss opacity-60 max-md:opacity-100 md:border md:border-rule"
               }`}
             >
               {editing ? (
@@ -1817,7 +1833,7 @@ export function Composer({
               disabled={pending}
               aria-label={t("composer.recordVoiceNote")}
               title={t("composer.recordVoiceNote")}
-              className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-rule bg-paper-raised text-moss transition-colors hover:bg-paper-sunk hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40"
+              className="grid h-11 w-11 shrink-0 place-items-center rounded-full border-0 bg-signal text-accent-ink transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 md:border md:border-rule md:bg-paper-raised md:text-moss md:hover:bg-paper-sunk md:hover:text-ink"
             >
               <MicIcon className="h-5 w-5" />
             </button>
@@ -1827,7 +1843,7 @@ export function Composer({
               disabled
               aria-label={t("composer.sendMessage")}
               title={t("composer.sendMessage")}
-              className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-rule bg-paper-raised text-moss opacity-40"
+              className="grid h-11 w-11 shrink-0 place-items-center rounded-full border-0 bg-paper-raised text-moss opacity-40 md:border md:border-rule"
             >
               <SendIcon className="h-5 w-5" />
             </button>
@@ -1894,6 +1910,15 @@ export function Composer({
               className="sr-only"
               onChange={(event) => handleFile(event)}
               accept={mediaAccept}
+              tabIndex={-1}
+            />
+            <input
+              ref={cameraInputRef}
+              type="file"
+              className="sr-only"
+              onChange={(event) => handleFile(event)}
+              accept={mediaAccept}
+              capture="environment"
               tabIndex={-1}
             />
           </>
