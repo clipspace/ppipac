@@ -156,10 +156,16 @@ logo-only loading; deploy `063719`, OTA `95ca137d`, desktop 0.2.13**.
   0.9.6/66 unchanged. Desktop **0.2.13** `9f4bde9c`, tag `desktop-v0.2.13`,
   workflow `53095149554` 5/5, 14 assets, tests core 249+28+6/app 109/ffi 22,
   linux sha/`--help`/`--check-update` verified, host self-update pending.
-- **Promo:** business plan HTML 15 pages/38 sources + summary emailed via
-  `msmtp -a bot --from=jachym@solta.tech`; promo videos pending (AI generator
-  insufficient credits; local ffmpeg MP4/page/scripts rate-limited retries, not
-  delivered yet).
+- **Promo (delivered):** business plan HTML 15 pages/38 sources (207,402 B) +
+  summary and promo pack (`promo/promo-page.html` 209,824 B, `promo/
+  promo-scripts.md` 24,472 B, vertical/horizontal/Orbit MP4s: 1080×1920 15 s,
+  1920×1080 20 s, 1080×1920 15 s; H.264 High yuv420p + AAC LC stereo 44.1 kHz
+  30 fps, ffprobe clean; built locally HTML/CSS/SVG → Playwright Chromium
+  frames → ffmpeg + JS ambient audio after AI video generator insufficient
+  credits; copies in `/tmp/opencode/`, not public, videos untracked) emailed
+  via `msmtp -a bot --from=jachym@solta.tech` exit 0: business plan mail
+  (HTML body + attachments) and promo pack mail (19.69 MB, HTML+plain body +
+  page + scripts + 3 MP4s MIME base64).
 - **Open/skips:** `/api/v1/export` decrypted JSON decision pending; mobile
   local cache/outbox/notification payload sealing gap; existing linked WA
   sessions keep Chrome label until fresh unlink+re-pair; live Android (ppipac)
@@ -1093,8 +1099,8 @@ poll directory. Remaining:
   tests core 249+28+6/app 109/ffi 22, linux sha/`--help`/`--check-update`
   verified, host self-update pending. Live QA pending: WhatsApp Android
   (ppipac) label acceptance, real-device private reply quote, `damura30` retry,
-  `/api/v1/export` decision; promo videos pending (AI credits, local ffmpeg
-  rate-limited).
+  `/api/v1/export` decision; promo pack delivered locally/emailed (videos
+  untracked, not public).
 - 2027-01-01 batch: server **894 passed / 0 failed / 1 ignored**
   (`14b422fe`, then **896 passed / 0 failed / 1 ignored** at `b1e4fe8f`),
   bridge-meta **26 files / 353 tests** + tsc build (`91385b68`), mobile **249

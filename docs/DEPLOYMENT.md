@@ -988,6 +988,15 @@ An OpenCode automation keeps the bridge/source adapters fresh:
   private_reply_unsupported` with details `fallback:"text_prefix"`. Web/mobile
   handle 409/legacy fallback once with the same `client_id`; desktop has no
   scheduled private-reply flow. Real WhatsApp device QA pending.
+- **Business plan/promo pack (delivered):** `promo/business-plan.html` (15
+  pages/38 sources, 207,402 B) + summary + `promo/promo-page.html` 209,824 B,
+  `promo/promo-scripts.md` 24,472 B and 3 MP4s (H.264 High yuv420p + AAC LC
+  stereo 44.1 kHz, 30 fps, ffprobe clean; built locally HTML/CSS/SVG →
+  Playwright Chromium frames → ffmpeg + JS ambient audio after AI generator
+  insufficient credits; copies in `/tmp/opencode/`, not public; videos
+  untracked). Both mails delivered via `msmtp -a bot --from=jachym@solta.tech`
+  exit 0: business plan (HTML body + attachments) and promo pack (19.69 MB,
+  HTML+plain body + page + scripts + 3 MP4s MIME base64).
 - **Open:** `/api/v1/export` decrypted plaintext JSON decision pending user;
   mobile local cache/outbox/notification payload sealing gap; existing linked
   WA sessions keep Chrome label until fresh unlink + re-pair; live Android
@@ -995,5 +1004,4 @@ An OpenCode automation keeps the bridge/source adapters fresh:
   deploy; web quick-PIN/biometric absent and register/setup boxed fields;
   `app.ppipac.solta.tech` NXDOMAIN + djt-group DNS blockers; Cloudflare edge
   TTL; desktop host self-update; Orbit threads-search/QA/budget pending; Blood
-  waiting; daily digest findings pending; promo videos pending (AI credits,
-  local ffmpeg rate-limited); parity skips pending user OK.
+  waiting; daily digest findings pending; parity skips pending user OK.

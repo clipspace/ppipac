@@ -93,6 +93,20 @@ rationale.
   logo-only breathing spectacles mark on loading (`9b67623d`, `2ed37f58`,
   `170ee058`, rule in `docs/UI-GUIDELINES.md`). Web quick-PIN/biometric stays
   absent; register/setup fields remain boxed.
+- **Business plan + promo pack delivered:** the business plan (`promo/
+  business-plan.html`, 15 pages/38 sources, 207,402 B; `promo/
+  business-plan-summary.txt`; copy in `/tmp/opencode/ppipac-business-plan-
+  2027.html`) and promo pack (`promo/promo-page.html` 209,824 B, `promo/
+  promo-scripts.md` 24,472 B, vertical 15 s `ppipac-promo-vertical.mp4`
+  1080×1920, horizontal 20 s `ppipac-promo-horizontal.mp4` 1920×1080, Orbit
+  vertical 15 s `orbit-promo-vertical.mp4` 1080×1920; H.264 High yuv420p +
+  AAC LC stereo 44.1 kHz 30 fps, ffprobe clean) are built locally from an
+  HTML/CSS/SVG timeline → Playwright Chromium frames → ffmpeg + JS ambient
+  audio (AI video generator returned insufficient credits). Copies are in
+  `/tmp/opencode/`; not public and promo/video binaries stay untracked. Both
+  mails delivered via `msmtp -a bot --from=jachym@solta.tech` exit 0 (business
+  plan HTML body + attachments; promo pack 19.69 MB with HTML+plain body,
+  page, scripts and 3 MP4s MIME base64).
 - **"Chat updated." system-message fix (mobile + web + desktop):** Instagram
   `action_log` rows produced a generic `Chat updated.` message from
   bridge-meta `session.ts` fallback (`text: description ?? "Chat updated."`);

@@ -196,18 +196,27 @@ logo-only loading, deploy `063719`, OTA `95ca137d`, desktop 0.2.13**.
     `53095149554` success 5/5, 14 assets; tests core 249+28+6/app 109/ffi 22;
     linux sha/`--help` 0.2.13/`--check-update` verified; host self-update
     pending.
-- **Business plan/promo:** `promo/business-plan.html` 15 pages/38 sources +
-  `/tmp/opencode/ppipac-business-plan-2027.html` + `promo/
-  business-plan-summary.txt`; recommended pricing (Free self-host core; Pro
-  Hosted 9 €/mo or 84 €/yr; Self-host Pro licence 129 € early 99 €; Setup
-  249 €; Team 7 €/seat/mo; Agency 149–299 €/mo + onboarding 600–1200 €; Orbit
-  kit 49 € early 39 €); base 22,590 € revenue/18 mo, M18 MRR ~1570 €, cash
-  8660 € before owner pay; emailed via `msmtp -a bot --from=jachym@solta.tech`
-  exit 0 with HTML body + attachments (business-plan.html + summary). Promo
-  videos: AI generator unavailable (`Insufficient credits`); local ffmpeg
-  promo MP4 + promo page/scripts pending (rate-limited retries) — scripts/
-  videos not delivered yet. Mail workaround: always use `msmtp -a bot
-  --from=jachym@solta.tech` (default bot.solta.tech From 550 unauthorized).
+- **Business plan/promo (delivered):** `promo/business-plan.html` 15 pages/
+  38 sources (207,402 B) + `promo/business-plan-summary.txt` +
+  `/tmp/opencode/ppipac-business-plan-2027.html`; recommended pricing (Free
+  self-host core; Pro Hosted 9 €/mo or 84 €/yr; Self-host Pro licence 129 €
+  early 99 €; Setup 249 €; Team 7 €/seat/mo; Agency 149–299 €/mo + onboarding
+  600–1200 €; Orbit kit 49 € early 39 €); base 22,590 € revenue/18 mo, M18 MRR
+  ~1570 €, cash 8660 € before owner pay; emailed via `msmtp -a bot
+  --from=jachym@solta.tech` exit 0 (HTML body + business-plan.html + summary).
+  Promo pack delivered after the docs commit: `promo/promo-page.html`
+  (209,824 B), `promo/promo-scripts.md` (24,472 B), `promo/
+  ppipac-promo-vertical.mp4` (1080×1920, 15 s, 4,575,290 B), `promo/
+  ppipac-promo-horizontal.mp4` (1920×1080, 20 s, 6,161,480 B), `promo/
+  orbit-promo-vertical.mp4` (1080×1920, 15 s, 3,600,737 B); H.264 High yuv420p
+  + AAC LC stereo 44.1 kHz, 30 fps, ffprobe clean; built locally HTML/CSS/SVG
+  timeline → Playwright Chromium frames → ffmpeg + JS ambient audio (AI video
+  generator returned insufficient credits); copies also in `/tmp/opencode/`;
+  not public. Second email via same msmtp delivered promo pack (19.69 MB,
+  HTML+plain body + promo-page.html + scripts.md + 3 MP4s MIME base64) exit 0.
+  Videos remain untracked/not committed. Mail workaround: always use
+  `msmtp -a bot --from=jachym@solta.tech` (default bot.solta.tech From 550
+  unauthorized).
 - **Open items/skips:** `/api/v1/export` decrypted plaintext JSON decision
   pending user; mobile local cache/outbox/notification payload sealing separate
   gap; existing linked WA sessions keep Chrome label until fresh unlink+
