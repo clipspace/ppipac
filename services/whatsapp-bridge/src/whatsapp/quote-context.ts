@@ -18,6 +18,7 @@ import {
   chatKindFromJid,
   isWhatsAppJid,
   normalizeUserJid,
+  validContactName,
 } from "./normalize.js";
 
 export const VIEW_ONCE_PLACEHOLDER_TEXT = "View-once media";
@@ -248,10 +249,8 @@ export function normalizeReplySnapshot(
     256,
   );
   const sender = normalizeQuoteParticipant(rawSender) ?? undefined;
-  const senderName = pickString(
-    raw,
-    ["sender_name", "senderName"],
-    128,
+  const senderName = validContactName(
+    pickString(raw, ["sender_name", "senderName"], 200) ?? null,
   );
   let text: string | undefined;
   for (const key of ["text_snippet", "textSnippet", "text", "caption"]) {
@@ -357,7 +356,7 @@ export function snapshotToBridgeQuotedSnapshot(
   fallbackParticipant: string | null,
 ): QuotedMessageSnapshot | undefined {
   if (snapshot === null && fallbackRemoteId === null) return undefined;
-  const remoteId = snapshot?.remote_id ?? fallbackRemoteId ?? undefined;
+  const remoteId = fallbackRemoteId ?? snapshot?.remote_id ?? undefined;
   const sender = snapshot?.sender_remote_id ?? fallbackParticipant;
   const base: QuotedMessageSnapshot = {
     ...(remoteId === undefined ? {} : { remote_id: remoteId }),

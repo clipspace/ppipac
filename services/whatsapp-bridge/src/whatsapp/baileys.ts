@@ -5816,9 +5816,6 @@ class BaileysSession implements WhatsAppSession {
         "reply_to_chat_remote_id is not a valid WhatsApp JID",
       );
     }
-    if (isNewsletterJid(sourceJid) || isNewsletterJid(jid)) {
-      throw new BadRequestError("channels cannot quote another chat");
-    }
     const source = await this.resolveChat(sourceJid);
     if (
       source.remoteId === jid ||
@@ -5827,6 +5824,9 @@ class BaileysSession implements WhatsAppSession {
       // Explicit context that names the target chat itself is a same-chat
       // reply; keep the existing cache/fallback behaviour.
       return null;
+    }
+    if (isNewsletterJid(sourceJid) || isNewsletterJid(jid)) {
+      throw new BadRequestError("channels cannot quote another chat");
     }
     const stanzaId = normalizeQuoteStanzaId(request.reply_to_remote_id);
     if (stanzaId === null) {
@@ -5852,8 +5852,11 @@ class BaileysSession implements WhatsAppSession {
         normalizeQuoteParticipant(this.meId());
     }
     if (participant === null && cached !== undefined && !fromMe) {
-      participant = normalizeQuoteParticipant(
-        cached.key.participant ?? cached.participant ?? null,
+      participant = await this.resolveQuoteParticipant(
+        cached.key.participant ??
+          cached.participant ??
+          cached.key.participantAlt ??
+          null,
       );
     }
     if (participant === null) {
@@ -5861,13 +5864,19 @@ class BaileysSession implements WhatsAppSession {
         replyContext.participant ?? snapshot?.sender_remote_id ?? null,
       );
     }
+    // Baileys falls back to the quoted chat JID when an incoming participant
+    // is unknown; keep that safe fallback instead of dropping the quote.
     if (participant === null) participant = source.remoteId;
 
     let quotedMessage: Record<string, unknown>;
-    if (cached !== undefined) {
+    if (snapshot !== null && (snapshot.deleted || snapshot.view_once)) {
+      // Revoked/view-once snapshots win over a stale cached original.
+      quotedMessage = buildQuotedMessagePayload(snapshot);
+    } else if (cached !== undefined) {
       const cachedPayload = this.cachedQuotedPayload(cached);
-      // Prefer the real cached message; only a content-less stub falls back to
-      // the sanitized snapshot. View-once entries always stay placeholders.
+      // Prefer the sanitized real cached message; only a content-less stub
+      // falls back to the sanitized snapshot. View-once entries stay
+      // placeholders.
       quotedMessage =
         cachedPayload.state === "usable" ||
         cachedPayload.state === "view_once" ||
@@ -5922,23 +5931,34 @@ class BaileysSession implements WhatsAppSession {
     if (!hasUsableContent || contentType === undefined) {
       return { payload: { conversation: "" }, state: "empty" };
     }
-    const raw = (normalized as Record<string, unknown>)[contentType];
-    if (contentType === "conversation") {
-      if (typeof raw !== "string" || raw === "") {
-        return { payload: { conversation: "" }, state: "empty" };
-      }
-      return {
-        payload: { conversation: raw },
-        state: "usable",
-      };
-    }
-    let cleaned: unknown = raw;
-    if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
-      const copy = { ...(raw as Record<string, unknown>) };
-      delete copy["contextInfo"];
-      cleaned = copy;
-    }
-    return { payload: { [contentType]: cleaned }, state: "usable" };
+    // Run the cached content through the same sanitizer as snapshots: media
+    // becomes a metadata-only placeholder (no URL/mediaKey/hashes/thumbnail/
+    // filename/bytes) and text is bounded. Arbitrary message types never
+    // copy verbatim into contextInfo.
+    const kind = messageKindFromContent(normalized);
+    const mediaInfo = extractMediaInfo(normalized);
+    const snapshot = normalizeReplySnapshot({
+      kind,
+      text: extractText(normalized),
+      ...(mediaInfo === null
+        ? {}
+        : {
+            media_kind: mediaInfo.kind,
+            media_mime_type: mediaInfo.mimeType,
+          }),
+    });
+    const payload = buildQuotedMessagePayload(snapshot);
+    const contentTypeKey = Object.keys(payload)[0];
+    const contentValue = contentTypeKey
+      ? payload[contentTypeKey]
+      : undefined;
+    const empty =
+      contentTypeKey === "conversation" &&
+      (contentValue === undefined || contentValue === "");
+    return {
+      payload,
+      state: empty ? "empty" : "usable",
+    };
   }
 
   /**
@@ -5979,7 +5999,12 @@ class BaileysSession implements WhatsAppSession {
     cached: WAMessage,
     chatJid: string,
   ): Promise<boolean> {
-    const candidates = [cached.key.remoteJid, cached.key.remoteJidAlt];
+    const candidates: Array<string | null | undefined> = [
+      cached.key.remoteJid,
+    ];
+    // On outgoing stanzas Baileys fills remoteJidAlt from senderAlt (our own
+    // JID), so it is only the chat's twin for incoming messages.
+    if (cached.key.fromMe === false) candidates.push(cached.key.remoteJidAlt);
     for (const candidate of candidates) {
       if (
         typeof candidate === "string" &&

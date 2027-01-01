@@ -56,6 +56,9 @@ import type {
 import { chatKindFromJid, nowRfc3339 } from "./normalize.js";
 import { planMute } from "./mute.js";
 import {
+  normalizeQuoteJid,
+  normalizeQuoteParticipant,
+  normalizeQuoteStanzaId,
   normalizeReplySnapshot,
   readRequestReplyContext,
   snapshotToBridgeQuotedSnapshot,
@@ -189,6 +192,9 @@ class MockSession implements WhatsAppSession {
     if (request.text === null && request.media === null) {
       throw new BadRequestError("text or media is required");
     }
+    // Validate explicit cross-chat quote fields on the send path so invalid
+    // payloads fail fast with 400 like the Baileys adapter.
+    validateMockQuoteContext(request);
 
     const remoteMessageId = `mock-${randomUUID()}`;
     // The echo simulates an inbound message, so it must not reuse the sender's
@@ -218,6 +224,7 @@ class MockSession implements WhatsAppSession {
     if (request.media !== null) {
       throw new BadRequestError("poll and media cannot be combined");
     }
+    validateMockQuoteContext(request);
     const remoteMessageId = `mock-poll-${randomUUID()}`;
     const input = normalizePollInput(request.poll, remoteMessageId);
     const poll = emptyPoll(input, { id: input.id, native: true });
@@ -687,19 +694,60 @@ function echoClientId(request: SendRequest): string | undefined {
     : undefined;
 }
 
+function validateMockQuoteContext(request: SendRequest): void {
+  const replyContext = readRequestReplyContext(request);
+  if (
+    request.reply_to_remote_id === null ||
+    replyContext.chatRemoteId === null
+  ) {
+    return;
+  }
+  const source = normalizeQuoteJid(replyContext.chatRemoteId);
+  if (source === null) {
+    throw new BadRequestError(
+      "reply_to_chat_remote_id is not a valid WhatsApp JID",
+    );
+  }
+  const target = normalizeQuoteJid(request.remote_id);
+  if (target !== null && source === target) return;
+  if (normalizeQuoteStanzaId(request.reply_to_remote_id) === null) {
+    throw new BadRequestError("reply_to_remote_id is not a valid stanza id");
+  }
+}
+
 function mockQuotedSnapshot(request: SendRequest) {
   const replyContext = readRequestReplyContext(request);
   if (
     request.reply_to_remote_id === null ||
-    replyContext.snapshot === undefined ||
-    replyContext.snapshot === null
+    replyContext.chatRemoteId === null
   ) {
     return undefined;
   }
+  const source = normalizeQuoteJid(replyContext.chatRemoteId);
+  if (source === null) {
+    throw new BadRequestError(
+      "reply_to_chat_remote_id is not a valid WhatsApp JID",
+    );
+  }
+  const target = normalizeQuoteJid(request.remote_id);
+  if (target !== null && source === target) {
+    // Same-chat replies keep the normal reply path and ignore the snapshot.
+    return undefined;
+  }
+  if (normalizeQuoteStanzaId(request.reply_to_remote_id) === null) {
+    throw new BadRequestError("reply_to_remote_id is not a valid stanza id");
+  }
+  if (replyContext.snapshot === undefined || replyContext.snapshot === null) {
+    return undefined;
+  }
+  const snapshot = normalizeReplySnapshot(replyContext.snapshot);
+  const participant =
+    normalizeQuoteParticipant(replyContext.participant) ??
+    normalizeQuoteParticipant(snapshot?.sender_remote_id ?? null);
   return snapshotToBridgeQuotedSnapshot(
-    normalizeReplySnapshot(replyContext.snapshot),
+    snapshot,
     request.reply_to_remote_id,
-    replyContext.participant,
+    participant,
   );
 }
 

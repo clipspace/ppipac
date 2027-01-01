@@ -267,6 +267,206 @@ describe("native cross-chat quote for private replies", () => {
     }
   });
 
+  it("lets deleted/view-once snapshots override a usable cached original", async () => {
+    const events: BridgeEventPayload[] = [];
+    const session = await startedSession(events);
+    try {
+      await seedMessage(events, {
+        key: {
+          remoteJid: GROUP_JID,
+          fromMe: false,
+          id: SOURCE_ID,
+          participant: SENDER_JID,
+        },
+        messageTimestamp: 1_800_000_100,
+        message: { conversation: "original still cached" },
+      });
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("socket not created");
+
+      await session.send(
+        baseRequest({
+          reply_to_snapshot: {
+            deleted: true,
+            text_snippet: "original still cached",
+          },
+        }),
+      );
+      expect(lastCall(socket).content["contextInfo"]).toMatchObject({
+        quotedMessage: { conversation: "This message was deleted" },
+      });
+      expect(JSON.stringify(lastCall(socket).content)).not.toContain(
+        "original still cached",
+      );
+
+      await session.send(
+        baseRequest({
+          reply_to_snapshot: {
+            kind: "image",
+            media_kind: "image",
+            view_once: true,
+            text_snippet: "secret",
+          },
+        }),
+      );
+      expect(lastCall(socket).content["contextInfo"]).toMatchObject({
+        quotedMessage: { conversation: "View-once media" },
+      });
+      expect(JSON.stringify(lastCall(socket).content)).not.toContain("secret");
+    } finally {
+      await session.stop();
+    }
+  });
+
+  it("sanitizes cached media and link-preview payloads for cross-chat quotes", async () => {
+    const events: BridgeEventPayload[] = [];
+    const session = await startedSession(events);
+    try {
+      await seedMessage(events, {
+        key: {
+          remoteJid: GROUP_JID,
+          fromMe: false,
+          id: SOURCE_ID,
+          participant: SENDER_JID,
+        },
+        messageTimestamp: 1_800_000_101,
+        message: {
+          imageMessage: {
+            mimetype: "image/jpeg",
+            caption: "cached caption",
+            url: "https://secret.local/image",
+            directPath: "/home/jachym/secret.jpg",
+            mediaKey: Buffer.from([1, 2, 3]),
+            fileSha256: Buffer.from([4, 5]),
+            jpegThumbnail: Buffer.from([6, 7, 8]),
+            fileName: "/tmp/secret.jpg",
+            contextInfo: { stanzaId: "inner" },
+          },
+        },
+      });
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("socket not created");
+      await session.send(
+        baseRequest({
+          reply_to_snapshot: { kind: "text", text_snippet: "snapshot" },
+        }),
+      );
+      const media = lastCall(socket).content;
+      expect(media["contextInfo"]).toMatchObject({
+        quotedMessage: {
+          imageMessage: {
+            mimetype: "image/jpeg",
+            caption: "cached caption",
+          },
+        },
+      });
+      const serialized = JSON.stringify(media);
+      for (const secret of [
+        "secret.local",
+        "/home/jachym",
+        "mediaKey",
+        "fileSha256",
+        "jpegThumbnail",
+        "fileName",
+        "inner",
+      ]) {
+        expect(serialized).not.toContain(secret);
+      }
+
+      await seedMessage(events, {
+        key: {
+          remoteJid: OTHER_GROUP_JID,
+          fromMe: false,
+          id: STUB_ID,
+          participant: SENDER_JID,
+        },
+        messageTimestamp: 1_800_000_102,
+        message: {
+          extendedTextMessage: {
+            text: "link text",
+            matchedText: "https://example.test",
+            title: "preview title",
+            description: "preview description",
+            jpegThumbnail: Buffer.from([9, 9, 9]),
+            mediaKey: Buffer.from([8, 8]),
+            thumbnailDirectPath: "/secret/thumb.jpg",
+          },
+        },
+      });
+      await session.send(
+        baseRequest({
+          reply_to_remote_id: STUB_ID,
+          reply_to_chat_remote_id: OTHER_GROUP_JID,
+        }),
+      );
+      const preview = lastCall(socket).content;
+      expect(preview["contextInfo"]).toMatchObject({
+        quotedMessage: { conversation: "link text" },
+      });
+      const previewJson = JSON.stringify(preview);
+      for (const secret of [
+        "preview title",
+        "preview description",
+        "jpegThumbnail",
+        "mediaKey",
+        "thumbnailDirectPath",
+        "/secret/thumb",
+      ]) {
+        expect(previewJson).not.toContain(secret);
+      }
+    } finally {
+      await session.stop();
+    }
+  });
+
+  it("does not treat an outgoing remoteJidAlt sender twin as the chat", async () => {
+    const events: BridgeEventPayload[] = [];
+    const session = await startedSession(events);
+    try {
+      await seedMessage(events, {
+        key: {
+          remoteJid: OTHER_GROUP_JID,
+          remoteJidAlt: SELF_JID,
+          fromMe: true,
+          id: SOURCE_ID,
+        },
+        messageTimestamp: 1_800_000_100,
+        message: { conversation: "outgoing secret" },
+      });
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("socket not created");
+
+      await session.send(
+        baseRequest({
+          remote_id: SELF_JID,
+          reply_to_chat_remote_id: GROUP_JID,
+          reply_to_snapshot: { kind: "text", text_snippet: "safe" },
+        }),
+      );
+      expect(lastCall(socket).content["contextInfo"]).toMatchObject({
+        quotedMessage: { conversation: "safe" },
+      });
+      expect(JSON.stringify(lastCall(socket).content)).not.toContain(
+        "outgoing secret",
+      );
+
+      await session.send({
+        remote_id: SELF_JID,
+        text: "normal self chat reply",
+        reply_to_remote_id: SOURCE_ID,
+        view_once: false,
+        media: null,
+        poll: null,
+      });
+      expect(lastCall(socket).options["quoted"]).toEqual({
+        key: { remoteJid: SELF_JID, fromMe: false, id: SOURCE_ID },
+        message: { conversation: "" },
+      });
+    } finally {
+      await session.stop();
+    }
+  });
+
   it("keeps same-chat replies unchanged and blocks cross-chat cache leaks", async () => {
     const events: BridgeEventPayload[] = [];
     const session = await startedSession(events);
@@ -433,6 +633,88 @@ describe("native cross-chat quote for private replies", () => {
         remoteJid: GROUP_JID,
         participant: SENDER_JID,
         quotedMessage: { conversation: "alias ok" },
+      });
+    } finally {
+      await session.stop();
+    }
+  });
+
+  it("resolves a cached LID participant through the LID/PN mapping store", async () => {
+    const events: BridgeEventPayload[] = [];
+    const session = await startedSession(events);
+    try {
+      await seedMessage(events, {
+        key: {
+          remoteJid: GROUP_JID,
+          fromMe: false,
+          id: SOURCE_ID,
+          participant: SENDER_LID,
+          participantAlt: SENDER_JID,
+        },
+        messageTimestamp: 1_800_000_103,
+        message: { conversation: "from lid" },
+      });
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("socket not created");
+      socket.signalRepository.lidMapping.getPNForLID.mockImplementation(
+        async (lid: string) => (lid === SENDER_LID ? SENDER_JID : null),
+      );
+      await session.send(
+        baseRequest({
+          reply_to_participant: undefined,
+          reply_to_snapshot: { kind: "text", text_snippet: "snapshot" },
+        }),
+      );
+      expect(lastCall(socket).content["contextInfo"]).toMatchObject({
+        participant: SENDER_JID,
+        quotedMessage: { conversation: "from lid" },
+      });
+    } finally {
+      await session.stop();
+    }
+  });
+
+  it("quotes a status@broadcast message in a private reply", async () => {
+    const session = await startedSession();
+    try {
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("socket not created");
+      await session.send(
+        baseRequest({
+          reply_to_chat_remote_id: "status@broadcast",
+          reply_to_snapshot: { kind: "text", text_snippet: "status text" },
+        }),
+      );
+      expect(lastCall(socket).content["contextInfo"]).toEqual({
+        stanzaId: SOURCE_ID,
+        remoteJid: "status@broadcast",
+        participant: SENDER_JID,
+        quotedMessage: { conversation: "status text" },
+      });
+    } finally {
+      await session.stop();
+    }
+  });
+
+  it("allows explicit same-chat context on a newsletter without cross-chat quoting", async () => {
+    const session = await startedSession();
+    try {
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("socket not created");
+      const newsletter = "123456789@newsletter";
+      await session.send(
+        baseRequest({
+          remote_id: newsletter,
+          reply_to_chat_remote_id: newsletter,
+          reply_to_remote_id: "NOT-CACHED",
+        }),
+      );
+      const call = lastCall(socket);
+      expect(call.jid).toBe(newsletter);
+      expect(call.content).toEqual({ text: "private reply" });
+      expect(call.options["quoted"]).toEqual({
+        key: { remoteJid: newsletter, fromMe: false, id: "NOT-CACHED" },
+        message: { conversation: "" },
       });
     } finally {
       await session.stop();
@@ -783,20 +1065,71 @@ describe("mock bridge accepts cross-chat quote payloads", () => {
       });
       expect(camel.statusCode).toBe(200);
 
+      const sameChat = await app.inject({
+        method: "POST",
+        url: `/sessions/${USER_ID}/send`,
+        headers: { "x-bridge-token": TOKEN },
+        payload: {
+          remote_id: DIRECT_JID,
+          text: "same chat",
+          reply_to_remote_id: SOURCE_ID,
+          reply_to_chat_remote_id: DIRECT_JID,
+          reply_to_snapshot: { kind: "text", text_snippet: "ignored" },
+          view_once: false,
+          media: null,
+          poll: null,
+        },
+      });
+      expect(sameChat.statusCode).toBe(200);
+
+      const invalidJid = await app.inject({
+        method: "POST",
+        url: `/sessions/${USER_ID}/send`,
+        headers: { "x-bridge-token": TOKEN },
+        payload: {
+          remote_id: DIRECT_JID,
+          text: "bad",
+          reply_to_remote_id: SOURCE_ID,
+          reply_to_chat_remote_id: "not a jid",
+          view_once: false,
+          media: null,
+          poll: null,
+        },
+      });
+      expect(invalidJid.statusCode).toBe(400);
+
+      const invalidStanza = await app.inject({
+        method: "POST",
+        url: `/sessions/${USER_ID}/send`,
+        headers: { "x-bridge-token": TOKEN },
+        payload: {
+          remote_id: DIRECT_JID,
+          text: "bad",
+          reply_to_remote_id: "bad id",
+          reply_to_chat_remote_id: GROUP_JID,
+          view_once: false,
+          media: null,
+          poll: null,
+        },
+      });
+      expect(invalidStanza.statusCode).toBe(400);
+
       await waitFor(
         () =>
           collector.events.filter(
             (event): event is EventEnvelope<"message"> =>
               event.type === "message" &&
               (event.data.message.text === "private reply" ||
-                event.data.message.text === "private reply 2"),
-          ).length === 2,
+                event.data.message.text === "private reply 2" ||
+                event.data.message.text === "same chat"),
+          ).length === 3,
       );
       const echoes = collector.events.filter(
         (event): event is EventEnvelope<"message"> =>
           event.type === "message" &&
           (event.data.message.text === "private reply" ||
-            event.data.message.text === "private reply 2"),
+            event.data.message.text === "private reply 2" ||
+            event.data.message.text === "same chat"),
       );
       const first = echoes.find(
         (event) => event.data.message.text === "private reply",
@@ -819,6 +1152,11 @@ describe("mock bridge accepts cross-chat quote payloads", () => {
         media_mime_type: "image/jpeg",
         text_snippet: "caption",
       });
+      const same = echoes.find(
+        (event) => event.data.message.text === "same chat",
+      );
+      expect(same?.data.message.reply_to_remote_id).toBe(SOURCE_ID);
+      expect(same?.data.message.quoted_snapshot).toBeUndefined();
     } finally {
       await app.close();
       await collector.close();

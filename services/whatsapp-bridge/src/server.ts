@@ -55,6 +55,10 @@ import {
 } from "./validation.js";
 import type { WhatsAppAdapter } from "./whatsapp/adapter.js";
 import { isWhatsAppJid } from "./whatsapp/normalize.js";
+import {
+  normalizeQuoteJid,
+  normalizeQuoteStanzaId,
+} from "./whatsapp/quote-context.js";
 
 export { SERVICE_NAME, SERVICE_VERSION };
 
@@ -612,14 +616,30 @@ function parseSendRequest(body: unknown): SendRequest {
     "reply_to_from_me",
     "replyToFromMe",
   ]);
+  const replyToRemoteId = optionalAliasedString(
+    record,
+    ["reply_to_remote_id", "replyToRemoteId"],
+    256,
+  );
+  if (replyToChatRemoteId !== null) {
+    if (normalizeQuoteJid(replyToChatRemoteId) === null) {
+      throw new BadRequestError(
+        "reply_to_chat_remote_id is not a valid WhatsApp JID",
+      );
+    }
+    if (
+      replyToRemoteId !== null &&
+      normalizeQuoteStanzaId(replyToRemoteId) === null
+    ) {
+      throw new BadRequestError(
+        "reply_to_remote_id is not a valid stanza id",
+      );
+    }
+  }
   return {
     remote_id: requireString(record, "remote_id", 256),
     text,
-    reply_to_remote_id: optionalAliasedString(
-      record,
-      ["reply_to_remote_id", "replyToRemoteId"],
-      256,
-    ),
+    reply_to_remote_id: replyToRemoteId,
     ...(replyToChatRemoteId === null
       ? {}
       : { reply_to_chat_remote_id: replyToChatRemoteId }),
@@ -698,7 +718,8 @@ function snapshotString(
   if (value.length > maxLength) {
     throw new BadRequestError(`reply_to_snapshot.${keys[0]} is too long`);
   }
-  return value.trim() === "" ? null : value;
+  const trimmed = value.trim();
+  return trimmed === "" ? null : trimmed;
 }
 
 function snapshotBoolean(
